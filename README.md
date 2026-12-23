@@ -62,7 +62,7 @@ The workflow "Build and bundle APK" in GitHub Actions builds two APKs and checks
 
 Download them from [Releases](https://github.com/kennedy-blip/stitch-wright/releases/latest). Each APK has a SHA-256 file beside it. They need Android 6 or later with Android System WebView 111 or later.
 
-Before a release, the workflow installs the APKs on an Android 14 emulator and uses them: touch painting, saving a backup through the system file picker, restoring it, the Back button and a restart.
+Before a release, the workflow installs the APKs on an Android 14 emulator and uses them: touch painting, saving a backup through the system file picker, restoring it, the Back button, a restart, and an unsaved pattern after Android changes its text size and colours.
 
 A push to `main` publishes the version in `package.json` as a tag and a release. To publish again, raise that version.
 

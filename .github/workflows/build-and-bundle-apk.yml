@@ -167,7 +167,7 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          script: node e2e/android-apk.mjs device-test
+          script: node e2e/diagnose.mjs device-test
 
   # A push to main publishes the version in package.json once. Raise that version to publish again.
   release:

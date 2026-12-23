@@ -1,7 +1,7 @@
 // Drives the built APKs on a connected Android device or emulator through adb. CI runs it before a release.
 // Usage: node e2e/android-apk.mjs <folder with the four APKs>
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 
@@ -181,32 +181,107 @@ async function step(name, work) {
   }
 }
 
-const arm = process.env.ARM;
-const run = (c, a, o = {}) => execFileSync(c, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...o });
-function repack() {
-  const tools = `${process.env.ANDROID_HOME}/build-tools`; const bin = `${tools}/${readdirSync(tools).sort().at(-1)}`;
-  run('keytool', ['-genkeypair', '-keystore', 'k.jks', '-storepass', 'android', '-keypass', 'android', '-alias', 'a', '-keyalg', 'RSA', '-dname', 'CN=T', '-validity', '99']);
-  mkdirSync('w', { recursive: true }); run('unzip', ['-q', '-o', join(folder, 'app-offline-debug.apk'), 'assets/public/*', '-d', 'w']); copyFileSync(join(folder, 'app-offline-debug.apk'), 'u.apk');
-  let hits = 0;
-  for (const f of readdirSync('w/assets/public/assets').filter((x) => x.endsWith('.js'))) { const p = `w/assets/public/assets/${f}`; const s = readFileSync(p, 'latin1'); hits += s.split('webgl2').length - 1; if (arm === 'nogl') writeFileSync(p, s.replaceAll('webgl2', 'webglX'), 'latin1'); }
-  run('zip', ['-q', '-r', '../u.apk', 'assets/public/assets'], { cwd: 'w' }); run(`${bin}/zipalign`, ['-f', '-p', '4', 'u.apk', 't.apk']); run(`${bin}/apksigner`, ['sign', '--ks', 'k.jks', '--ks-pass', 'pass:android', 't.apk']); return hits;
-}
 async function wholeApp() {
-  quiet(`pm uninstall ${PACKAGE}`); const hits = repack(); adb('install', 't.apk'); const times = []; let bad = 0; let mode = '';
-  for (let n = 0; n < 9; n += 1) {
-    quiet(`am force-stop ${PACKAGE}`); quiet('am force-stop com.google.android.documentsui'); quiet('am force-stop com.android.documentsui');
-    try {
-      await open(); mode = await page("return document.querySelector('[data-underlay]').dataset.underlay;"); await drawer('Backup'); await page("await sw.click('Export backup');"); const t0 = Date.now(); await leavePicker(); await page('return 1;'); times.push(Date.now() - t0);
-    } catch (error) { bad += 1; times.push(error.message.slice(0, 40)); }
-  }
-  const drop = quiet('dumpsys dropbox --print data_app_anr').split(/^=+$/m).filter((x) => x.includes(`Process: ${PACKAGE}`) || x.includes(`(${PACKAGE}`));
-  annotate('notice', 'Compare', `${arm}, ${mode}, replaced ${hits}: frozen ${drop.length}, failed ${bad} of 9. ${times.join(' ')}`);
-  if (drop.length) {
-    const lines = drop.at(-1).split('\n'); const names = ['main', 'RenderThread', 'Chrome_InProcGpuThread', 'hwuiTask0', 'CrGpuMain'];
-    const block = (name) => { const at = lines.findIndex((l) => l.startsWith(`"${name}"`)); if (at < 0) return `${name}: none`; const end = lines.findIndex((l, k) => k > at && !l.trim()); return `${name}: ` + lines.slice(at, end).filter((l) => /native: #|^  at /.test(l)).slice(0, 16).map((l) => l.replace(/.*pc \S+\s+\S*\//, '').replace(/\(BuildId.*/, '').trim().slice(0, 110)).join('\n   '); };
-    for (const n of names.slice(0, 3)) annotate('notice', `Stack ${n}`, block(n));
-    annotate('notice', 'Threads', lines.filter((l) => /^"/.test(l)).map((l) => l.slice(0, 40)).join(' '));
-  }
+  quiet(`pm uninstall ${PACKAGE}`);
+  quiet('rm -f /sdcard/Download/stitch-wright-*');
+  adb('install', join(folder, 'app-offline-debug.apk'));
+
+  await step('first start', open);
+  await step('native status', async () => {
+    await page(`await sw.fill('Presentation role', 'admin');`);
+    await dock('Inspector');
+    await page(`await sw.has('[data-inspector=gate]', 'Android permissions');`);
+    const rows = await page(`return Object.fromEntries([...document.querySelectorAll('[data-inspector=gate] tr')].map((row) => [row.cells[0].innerText, row.cells[1].innerText]));`);
+    const state = await page(`return sw.text('[data-gate]');`);
+    expect(rows['Android file bridge'] === 'Available', 'The file bridge is not available.');
+    expect(rows['Android permissions'] === 'None', `The app holds ${rows['Android permissions']}.`);
+    expect(state !== 'RESTRICTED', 'Storage or encryption is missing.');
+    return `${state}, Android ${rows.Android}`;
+  });
+  await step('no network in the offline app', async () => expect(!(await reaches('https://github.com')), 'The offline app reached the network.'));
+  await step('swatch and pattern', async () => {
+    await dock('Gauge Lab');
+    await page(`for (const [key, value] of [['stitches', 24], ['spanMm', 101], ['rows', 34]]) sw.put(document.querySelector('[data-swatch=' + key + ']'), value);
+      await sw.has('[data-gauge]', '23.76'); await sw.click('Start a pattern with this gauge');
+      await sw.fill('Name', 'Pocket Hat'); await sw.fill('Start stitches', '96'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Pocket Hat');`);
+  });
+  await step('chart painted by touch', async () => {
+    await dock('Chart Studio');
+    await page(`await sw.fill('Chart name', 'Touch test'); await sw.fill('Stitches (columns)', '6'); await sw.fill('Rows', '4'); await sw.click('Create chart');
+      (await sw.wait(() => document.querySelector('[data-symbol=P]'), 'the palette')).click();
+      document.querySelector('[data-chart-grid]').scrollIntoView({ block: 'center' }); await new Promise((resolve) => setTimeout(resolve, 600));`);
+    const spot = await page(`const box = document.querySelector('[data-chart-grid]').getBoundingClientRect(); return { x: box.left, y: box.top, wide: box.width, high: box.height, scale: devicePixelRatio };`);
+    const web = await until(() => screen().find(({ type }) => type === 'android.webkit.WebView'), 'the WebView bounds', 20);
+    const at = (x, y) => `${Math.round(web.left + (spot.x + x) * spot.scale)} ${Math.round(web.top + (spot.y + y) * spot.scale)}`;
+    // The row labels are 112 px wide and the column labels 22 px high; a cell is 28 px. This crosses three cells of the top row.
+    shell(`input swipe ${at(126, 36)} ${at(182, 36)} 600`);
+    await page(`await sw.wait(() => /p[1-9]/.test(sw.text('[data-written]')), 'purl stitches after the swipe'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Touch test');`);
+    return page(`return sw.text('[data-written]').replace(/\\s+/g, ' ');`);
+  });
+  await step('a cancelled save leaves no file and no error', async () => {
+    await drawer('Backup');
+    await page(`await sw.click('Export backup');`);
+    await leavePicker();
+    await page(`await sw.wait(() => !sw.text('[data-drawer]').includes('Building the backup'), 'the end of the export');`);
+    expect(await page(`return Boolean(document.querySelector('[data-drawer]'));`), 'The drawer closed together with the picker.');
+    expect(!(await page(`return sw.text('[data-exported]');`)), 'A cancelled export was reported as done.');
+    expect(!quiet('ls /sdcard/Download').includes('stitch-wright-'), 'A cancelled export left a file.');
+  });
+  let name;
+  await step('backup saved through the system picker', async () => {
+    name = await page(`return 'stitch-wright-' + new Date().toISOString().slice(0, 10) + '.zip';`);
+    await drawer('Backup');
+    await page(`await sw.click('Export backup');`);
+    await tapInPicker(({ id, text, enabled }) => enabled && (id === 'android:id/button1' || /^save$/i.test(text)), 'the Save button');
+    await page(`await sw.has('[data-exported]', 'Exported');`);
+    rmSync(name, { force: true });
+    adb('pull', `/sdcard/Download/${name}`, name);
+    const files = unzipSync(readFileSync(name));
+    rmSync(name);
+    expect(strFromU8(files['manifest.json']).includes('exportedAt'), 'The saved backup has no manifest.');
+    return `${Object.keys(files).length} files in ${name}`;
+  });
+  await step('reset, then restore from the saved file', async () => {
+    await drawer('Backup');
+    await page(`const phrase = document.querySelector('[data-reset-phrase]'); sw.put(phrase, 'RESET STITCH-WRIGHT'); await sw.click('Reset vault');
+      (await sw.wait(() => document.querySelector('[data-confirm]'), 'the confirmation')).click(); await new Promise((resolve) => setTimeout(resolve, 1500));`);
+    await drawer('Patterns');
+    await page(`await sw.has('[data-drawer]', 'No patterns saved yet.');`);
+    await drawer('Backup');
+    await page(`await sw.click('Choose a backup file');`);
+    await tapInPicker(({ text }) => text === name, `${name} in the picker`);
+    await page(`await sw.has('[data-restore-report]', 'Every file matches its checksum.'); await sw.click('Merge backup'); await sw.has('[data-toast]', 'Restore finished');`);
+    await drawer('Patterns');
+    await page(`await sw.has('[data-drawer]', 'Pocket Hat');`);
+  });
+  await step('the Back button closes the drawer, leaves the chart, then exits', async () => {
+    await drawer('Patterns');
+    back();
+    await page(`await sw.wait(() => !document.querySelector('[data-drawer]'), 'a closed drawer');`);
+    await dock('Chart Studio');
+    back();
+    await page(`await sw.wait(() => document.querySelector('nav button[aria-current]')?.textContent.trim() === 'Patterns', 'the Patterns workspace');`);
+    expect(inFront(), 'The app closed too early.');
+    back();
+    await until(() => !inFront(), 'the app to close', 20);
+  });
+  await step('data survives a forced stop', async () => {
+    shell(`am force-stop ${PACKAGE}`);
+    await open();
+    await dock('Patterns');
+    await page(`await sw.has('[data-pattern-list]', 'Pocket Hat');`);
+    await dock('Chart Studio');
+    await page(`await sw.has('[data-chart-list]', 'Touch test');`);
+  });
+  await step('the sync app reaches the network and keeps the data', async () => {
+    adb('install', '-r', join(folder, 'app-sync-debug.apk'));
+    await open();
+    expect(await reaches('https://github.com'), 'The sync app could not reach the network.');
+    await dock('Patterns');
+    await page(`await sw.has('[data-pattern-list]', 'Pocket Hat');`);
+  });
+  socket.close();
+  socket = null;
 }
 
 // The release APKs cannot be debugged, so this reads the screen instead.
@@ -219,6 +294,20 @@ const starts = (variant) => step(`release ${variant} APK installs and opens`, as
   expect(!quiet('logcat -d -s AndroidRuntime:E').includes(PACKAGE), 'The app crashed.');
 });
 
+// An emulator in CI draws in software, and its graphics driver can stop for more than the 5 seconds that Android allows an app.
+// This is Android's own setting for slow hardware. It takes effect when the system restarts.
+adb('root');
+adb('wait-for-device');
+shell('setprop ro.hw_timeout_multiplier 6');
+expect(shell('getprop ro.hw_timeout_multiplier').trim() === '6', 'The timeout setting was refused.');
+shell('setprop sys.boot_completed 0');
+shell('stop');
+shell('start');
+await until(() => quiet('getprop sys.boot_completed').trim() === '1', 'the system to restart', 360);
+await until(() => quiet('pm path android').includes('package:'), 'the package service', 120);
+adb('unroot');
+adb('wait-for-device');
+
 // Google's WebView borrows fonts from Google Play services while any app starts. Play services updates itself on a new emulator,
 // and Android then stops every app that is still connected to it, so it is turned off here.
 quiet('pm disable-user --user 0 com.google.android.gms');
@@ -229,6 +318,7 @@ await until(() => Number(quiet('cat /proc/loadavg').split(' ')[0]) < 4, 'the dev
 
 try {
   await wholeApp();
+  for (const variant of ['offline', 'sync']) await starts(variant);
 } catch (error) {
   failed.push(error.stack);
 }

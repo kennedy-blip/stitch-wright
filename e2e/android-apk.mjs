@@ -143,15 +143,15 @@ async function connect() {
 }
 
 // Code in a page that was replaced never answers. So this asks again on a new connection until the whole page is there.
-// The app must manage that within the limit.
-async function opened() {
+// The app must manage that within the limit. After a rebuild, the old page can still be there for a moment; only a new one has no helpers.
+async function opened(ready = 'true') {
   const started = Date.now();
   let shown = false;
   while (!shown) {
     expect(Date.now() - started < 90000, 'The app did not open within 90 seconds.');
     try {
       await connect();
-      shown = await page("return document.readyState === 'complete' && Boolean(document.querySelector('nav button'));", 4000);
+      shown = await page(`return ${ready} && document.readyState === 'complete' && Boolean(document.querySelector('nav button'));`, 4000);
     } catch {
       shown = false;
     }
@@ -163,7 +163,9 @@ async function opened() {
   return `loaded after ${loaded} s, ready after ${seconds()} s`;
 }
 
+// The events log starts again here and not at each step, because Android can note a rebuild just before the page goes.
 async function open() {
+  quiet('logcat -b events -c');
   shell(`am start -W -n ${PACKAGE}/.MainActivity`);
   return opened();
 }
@@ -174,10 +176,10 @@ const reaches = (url) => page(`try { await fetch('${url}', { mode: 'no-cors', ca
 
 // A failed step is reported at the end, so one run shows every problem. The app restarts before the next step.
 // A new emulator still picks its colours from the wallpaper while the first steps run. If the log shows that Android rebuilt the screen
-// during a step, that step runs once more and the report says so.
+// since the app was opened, a failed step runs once more and the report says so.
 async function step(name, work, mayRepeat = true) {
   try {
-    quiet('logcat -b all -c');
+    quiet('logcat -c');
     const detail = await work();
     passed.push(detail ? `${name}: ${detail}` : name);
     console.log(`ok   ${passed.at(-1)}`);
@@ -188,7 +190,8 @@ async function step(name, work, mayRepeat = true) {
     }
     const crash = quiet('logcat -d -s AndroidRuntime:E Capacitor/Console:E chromium:E').split('\n').slice(-12).join(' / ');
     const seen = screen().map(({ text }) => text).filter(Boolean).slice(0, 30).join(' | ');
-    failed.push(`${name}: ${error.message}\nScreen: ${seen}\nEnded: ${ending()}\nLog: ${crash}`);
+    const age = socket ? await connect().then(() => page('return `${Math.round(performance.now())} ms old, helpers ${typeof globalThis.sw}`;', 4000)).catch((problem) => problem.message) : 'not read';
+    failed.push(`${name}: ${error.message}\nPage: ${age}\nScreen: ${seen}\nEnded: ${ending()}\nLog: ${crash}`);
     console.log(`FAIL ${failed.at(-1)}`);
     quiet(`am force-stop ${PACKAGE}`);
     if (socket) await open().catch(() => {});
@@ -246,7 +249,7 @@ async function wholeApp() {
       quiet('logcat -b events -c');
       shell(change);
       await until(rebuilt, `Android to rebuild the screen for ${what}`);
-      await opened();
+      await opened('!globalThis.sw');
       await page(`await sw.wait(() => [...document.querySelectorAll('main input')].some((field) => field.value === '77'), 'the draft after ${what}');`);
     }
     await page(`await sw.fill('Name', 'Kept Draft'); await sw.fill('Stitches per 10 cm', '20'); await sw.fill('Rows per 10 cm', '28'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Kept Draft');`);

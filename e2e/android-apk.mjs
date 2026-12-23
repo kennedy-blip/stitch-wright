@@ -9,6 +9,7 @@ const PACKAGE = 'com.stitchwright.app';
 const PORT = 9333;
 const folder = process.argv[2];
 const passed = [];
+const failed = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const expect = (ok, why) => { if (!ok) throw new Error(why); };
 
@@ -80,7 +81,7 @@ async function send(method, params = {}) {
   const id = calls.next += 1;
   socket.send(JSON.stringify({ id, method, params }));
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${method} did not answer.`)), 60000);
+    const timer = setTimeout(() => reject(new Error(`${method} did not answer.`)), 20000);
     calls.set(id, (answer) => { clearTimeout(timer); resolve(answer); });
   });
 }
@@ -115,15 +116,20 @@ const dock = (name) => page(`await sw.click('${name}', 'nav');`);
 const drawer = (name) => page(`if (!document.querySelector('[data-drawer]')) await sw.click('Open menu'); await sw.click('${name}', '[data-drawer]');`);
 const reaches = (url) => page(`try { await fetch('${url}', { mode: 'no-cors', cache: 'no-store' }); return true; } catch { return false; }`);
 
+// A failed step is reported at the end, so one run shows every problem. The app restarts before the next step.
 async function step(name, work) {
   try {
+    quiet('logcat -c');
     const detail = await work();
     passed.push(detail ? `${name}: ${detail}` : name);
     console.log(`ok   ${passed.at(-1)}`);
   } catch (error) {
     const crash = quiet('logcat -d -s AndroidRuntime:E Capacitor/Console:E chromium:E').split('\n').slice(-12).join(' / ');
     const seen = screen().map(({ text }) => text).filter(Boolean).slice(0, 30).join(' | ');
-    throw new Error(`${name}: ${error.message}\nPassed before: ${passed.join('; ')}\nScreen: ${seen}\nLog: ${crash}`);
+    failed.push(`${name}: ${error.message}\nScreen: ${seen}\nLog: ${crash}`);
+    console.log(`FAIL ${failed.at(-1)}`);
+    quiet(`am force-stop ${PACKAGE}`);
+    if (socket) await open().catch(() => {});
   }
 }
 
@@ -174,6 +180,7 @@ async function wholeApp() {
   });
   const name = await page(`return 'stitch-wright-' + new Date().toISOString().slice(0, 10) + '.zip';`);
   await step('backup saved through the system picker', async () => {
+    await drawer('Backup');
     await page(`await sw.click('Export backup');`);
     await tap(({ id, text, enabled }) => enabled && (id === 'android:id/button1' || /^save$/i.test(text)), 'the Save button');
     await page(`await sw.has('[data-exported]', 'Exported');`);
@@ -185,6 +192,7 @@ async function wholeApp() {
     return `${Object.keys(files).length} files in ${name}`;
   });
   await step('reset, then restore from the saved file', async () => {
+    await drawer('Backup');
     await page(`const phrase = document.querySelector('[data-reset-phrase]'); sw.put(phrase, 'RESET STITCH-WRIGHT'); await sw.click('Reset vault');
       (await sw.wait(() => document.querySelector('[data-confirm]'), 'the confirmation')).click(); await new Promise((resolve) => setTimeout(resolve, 1500));`);
     await drawer('Patterns');
@@ -197,6 +205,7 @@ async function wholeApp() {
     await page(`await sw.has('[data-drawer]', 'Pocket Hat');`);
   });
   await step('the Back button closes the drawer, leaves the chart, then exits', async () => {
+    await drawer('Patterns');
     back();
     await page(`await sw.wait(() => !document.querySelector('[data-drawer]'), 'a closed drawer');`);
     await dock('Chart Studio');
@@ -222,13 +231,13 @@ async function wholeApp() {
     await page(`await sw.has('[data-pattern-list]', 'Pocket Hat');`);
   });
   socket.close();
+  socket = null;
 }
 
 // The release APKs cannot be debugged, so this reads the screen instead.
 const starts = (variant) => step(`release ${variant} APK installs and opens`, async () => {
   quiet(`pm uninstall ${PACKAGE}`);
   adb('install', join(folder, `stitch-wright-${variant}.apk`));
-  shell('logcat -c');
   shell(`am start -W -n ${PACKAGE}/.MainActivity`);
   await until(() => screen().some(({ text }) => text.includes('Count every stitch before you cast on.')), 'the first screen');
   expect(inFront(), 'The app is not in front.');
@@ -240,9 +249,9 @@ const annotate = (level, title, text) => console.log(`::${level} title=${title}:
 try {
   await wholeApp();
   for (const variant of ['offline', 'sync']) await starts(variant);
-  annotate('notice', 'APK test', `${passed.length} passed\n${passed.join('\n')}`);
-  process.exit(0);
 } catch (error) {
-  annotate('error', 'APK test', error.message);
-  process.exit(1);
+  failed.push(error.stack);
 }
+annotate('notice', 'APK test', `${passed.length} passed\n${passed.join('\n')}`);
+for (const problem of failed) annotate('error', 'APK test', problem);
+process.exit(failed.length ? 1 : 0);

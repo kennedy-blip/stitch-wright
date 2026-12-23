@@ -14,17 +14,21 @@ import com.getcapacitor.annotation.CapacitorPlugin
 @CapacitorPlugin(name = "DeviceStatus")
 class DeviceStatus : Plugin() {
 
+    /** Capacitor calls this on its own thread, but Android stops the app if a WebView is used outside the main thread. */
     @PluginMethod
     fun read(call: PluginCall) {
-        val installed = installedPackage()
-        val result = JSObject()
-            .put("androidVersion", Build.VERSION.RELEASE)
-            .put("apiLevel", Build.VERSION.SDK_INT)
-            .put("webView", bridge.webView.settings.userAgentString.substringAfter("Chrome/", "").substringBefore(' '))
-            .put("appVersion", installed.versionName)
-            .put("permissions", JSArray(installed.requestedPermissions?.toList() ?: emptyList<String>()))
-            .put("freeBytes", context.filesDir.usableSpace)
-        call.resolve(result)
+        bridge.executeOnMainThread {
+            val userAgent = bridge.webView.settings.userAgentString
+            val installed = installedPackage()
+            val result = JSObject()
+                .put("androidVersion", Build.VERSION.RELEASE)
+                .put("apiLevel", Build.VERSION.SDK_INT)
+                .put("webView", userAgent.substringAfter("Chrome/", "").substringBefore(' '))
+                .put("appVersion", installed.versionName)
+                .put("permissions", JSArray(installed.requestedPermissions?.toList() ?: emptyList<String>()))
+                .put("freeBytes", context.filesDir.usableSpace)
+            call.resolve(result)
+        }
     }
 
     /** The permissions come from the installed package, so the Inspector shows what Android really sees. */

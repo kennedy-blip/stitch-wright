@@ -12,7 +12,8 @@ const LANGUAGES = {
   css: { target: 3, test: /\.css$/ }
 };
 const TOLERANCE = 8;
-const IGNORED = /^(\.github|docs|fixtures)\/|^scripts\/[^/]+\.sh$|\.(json|md|yml|html)$/;
+// The shares describe shipped code: tests, scripts and root config files do not count. The language bans below cover every file.
+const IGNORED = /^(\.github|docs|fixtures|scripts|tests|e2e)\/|^(engine-py|relay-py)\/tests\/|^[^/]+\.js$|\.(json|md|yml|html)$/;
 const FORBIDDEN = /\.(ts|tsx|mts|cts|rs|go|java|swift|rb|php|dart|c|h|cc|cpp|cs|scala|clj|ex|exs|lua|pl|r|jl|zig|sol)$/i;
 
 export function auditSources(root = ROOT) {

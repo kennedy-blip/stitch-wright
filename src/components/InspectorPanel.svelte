@@ -166,7 +166,7 @@
       </table>
       {#if can($role, 'inspector')}
         <table class="table">
-          <thead><tr><th scope="col">Language</th><th scope="col" class="num">Share</th><th scope="col" class="num">Target</th></tr></thead>
+          <thead><tr><th scope="col">Shipped code</th><th scope="col" class="num">Share</th><th scope="col" class="num">Target</th></tr></thead>
           <tbody>
             {#each Object.entries(report.audit.languages) as [name, entry] (name)}
               <tr><th scope="row">{name}</th><td class="num">{entry.percent.toFixed(2)}%</td><td class="num">{entry.target}%</td></tr>

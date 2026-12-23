@@ -108,7 +108,7 @@ In the app, open Menu, Sync. Enter the relay address and token, and use the same
 | `python3 -m unittest discover -s engine-py/tests` | the Python reference engine |
 | `python3 -m unittest discover -s relay-py/tests` | the relay |
 | `npm run check:ts` | that the repository holds no TypeScript |
-| `npm run audit` | the share of each source language |
+| `npm run audit` | the share of each language in the shipped code |
 
 Run `npm run build` before the end-to-end tests. The Inspector shows "Python parity not run in this build environment" unless `npm run parity:python` ran before the build.
 

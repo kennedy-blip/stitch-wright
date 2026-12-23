@@ -140,6 +140,10 @@ jobs:
 
   device:
     needs: apk
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -167,7 +171,7 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          script: node e2e/diagnose.mjs device-test
+          script: node e2e/android-apk.mjs device-test
 
   # A push to main publishes the version in package.json once. Raise that version to publish again.
   release:

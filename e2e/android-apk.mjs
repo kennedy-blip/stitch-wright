@@ -44,6 +44,14 @@ async function tap(match, what) {
   shell(`input tap ${Math.round((left + right) / 2)} ${Math.round((top + bottom) / 2)}`);
 }
 
+// Why Android ended the app, in its own words.
+function ending() {
+  const lines = (command, wanted) => quiet(command).split('\n').filter((line) => wanted.test(line)).map((line) => line.trim().slice(0, 240));
+  const exit = lines(`dumpsys activity exit-info ${PACKAGE}`, /reason=|description=/).slice(0, 2);
+  const events = lines('logcat -b events -d', /am_(kill|proc_start|proc_died|crash|anr)|wm_(finish|destroy|set_resumed)/).filter((line) => line.includes(PACKAGE)).slice(-8);
+  return [`running ${quiet(`pidof ${PACKAGE}`).trim() || 'no'}`, ...exit, ...events].join(' / ');
+}
+
 async function leavePicker() {
   await until(() => !inFront(), 'the file picker');
   await sleep(1500);
@@ -119,14 +127,14 @@ const reaches = (url) => page(`try { await fetch('${url}', { mode: 'no-cors', ca
 // A failed step is reported at the end, so one run shows every problem. The app restarts before the next step.
 async function step(name, work) {
   try {
-    quiet('logcat -c');
+    quiet('logcat -b all -c');
     const detail = await work();
     passed.push(detail ? `${name}: ${detail}` : name);
     console.log(`ok   ${passed.at(-1)}`);
   } catch (error) {
     const crash = quiet('logcat -d -s AndroidRuntime:E Capacitor/Console:E chromium:E').split('\n').slice(-12).join(' / ');
     const seen = screen().map(({ text }) => text).filter(Boolean).slice(0, 30).join(' | ');
-    failed.push(`${name}: ${error.message}\nScreen: ${seen}\nLog: ${crash}`);
+    failed.push(`${name}: ${error.message}\nScreen: ${seen}\nEnded: ${ending()}\nLog: ${crash}`);
     console.log(`FAIL ${failed.at(-1)}`);
     quiet(`am force-stop ${PACKAGE}`);
     if (socket) await open().catch(() => {});
@@ -248,7 +256,7 @@ const annotate = (level, title, text) => console.log(`::${level} title=${title}:
 
 try {
   await wholeApp();
-  for (const variant of ['offline', 'sync']) await starts(variant);
+  for (let i = 0; i < 8; i += 1) for (const variant of ['offline', 'sync']) await starts(variant);
 } catch (error) {
   failed.push(error.stack);
 }

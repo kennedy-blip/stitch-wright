@@ -51,6 +51,10 @@ Needle size, yarn weight and tension change the real amount.
 - Grading adds the same step to every size. It does not follow a sizing standard.
 - Darkroom Amber is a colour choice, not a safelight.
 
+## Browser versions
+
+The app needs Chrome, Edge or Android System WebView 111, Firefox 115, Safari 16.4, or anything later.
+
 ## Data and privacy
 
 - Records stay in one IndexedDB database on the device. There is no account, telemetry, advertising or remote font.

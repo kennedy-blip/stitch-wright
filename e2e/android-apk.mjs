@@ -1,0 +1,248 @@
+// Drives the built APKs on a connected Android device or emulator through adb. CI runs it before a release.
+// Usage: node e2e/android-apk.mjs <folder with the four APKs>
+import { execFileSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { strFromU8, unzipSync } from 'fflate';
+
+const PACKAGE = 'com.stitchwright.app';
+const PORT = 9333;
+const folder = process.argv[2];
+const passed = [];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const expect = (ok, why) => { if (!ok) throw new Error(why); };
+
+const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+const shell = (command) => adb('shell', command);
+const quiet = (command) => { try { return shell(command); } catch { return ''; } };
+
+async function until(find, what, tries = 60) {
+  for (let i = 0; i < tries; i += 1) {
+    const found = await find();
+    if (found) return found;
+    await sleep(500);
+  }
+  throw new Error(`Timed out waiting for ${what}.`);
+}
+
+// Android side: the screen as the accessibility service sees it, and real taps.
+const inFront = () => /ResumedActivity[^\n]*/.exec(quiet('dumpsys activity activities'))?.[0].includes(PACKAGE) ?? false;
+const back = () => shell('input keyevent KEYCODE_BACK');
+
+function screen() {
+  quiet('uiautomator dump /data/local/tmp/ui.xml');
+  return [...quiet('cat /data/local/tmp/ui.xml').matchAll(/<node [^>]*>/g)].map(([node]) => {
+    const read = (name) => new RegExp(` ${name}="([^"]*)"`).exec(node)?.[1] ?? '';
+    const [left, top, right, bottom] = (read('bounds').match(/\d+/g) ?? [0, 0, 0, 0]).map(Number);
+    return { text: read('text'), id: read('resource-id'), type: read('class'), enabled: read('enabled') === 'true', left, top, right, bottom };
+  });
+}
+
+async function tap(match, what) {
+  const { left, top, right, bottom } = await until(() => screen().find(match), what, 20);
+  shell(`input tap ${Math.round((left + right) / 2)} ${Math.round((top + bottom) / 2)}`);
+}
+
+async function leavePicker() {
+  await until(() => !inFront(), 'the file picker');
+  await sleep(1500);
+  for (let i = 0; i < 4 && !inFront(); i += 1) { back(); await sleep(1500); }
+  expect(inFront(), 'The app did not come back after the picker was closed.');
+}
+
+// Web side: a small client for the WebView's debugging port.
+const HELPERS = `globalThis.sw = {
+  async wait(find, what) {
+    for (let i = 0; i < 100; i += 1) { const found = find(); if (found) return found; await new Promise((resolve) => setTimeout(resolve, 100)); }
+    throw new Error('The page never showed: ' + what);
+  },
+  text: (selector) => [...document.querySelectorAll(selector)].map((element) => element.innerText).join(' '),
+  has: (selector, text) => sw.wait(() => sw.text(selector).includes(text), text),
+  async click(name, scope = 'body') {
+    const match = (button) => !button.disabled && (button.getAttribute('aria-label') === name || button.textContent.trim() === name);
+    (await sw.wait(() => [...document.querySelectorAll(scope + ' button')].find(match), 'button ' + name)).click();
+  },
+  async fill(label, value) {
+    const own = (element) => [...element.childNodes].filter((node) => node.nodeType === 3).map((node) => node.data).join('').trim() || element.querySelector('span')?.textContent.trim();
+    const field = await sw.wait(() => [...document.querySelectorAll('label')].find((element) => own(element) === label)?.querySelector('input, select'), 'field ' + label);
+    sw.put(field, value);
+  },
+  put(field, value) {
+    field.value = value;
+    for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, { bubbles: true }));
+  }
+};`;
+
+let socket;
+let calls;
+
+async function send(method, params = {}) {
+  const id = calls.next += 1;
+  socket.send(JSON.stringify({ id, method, params }));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${method} did not answer.`)), 60000);
+    calls.set(id, (answer) => { clearTimeout(timer); resolve(answer); });
+  });
+}
+
+async function page(code) {
+  const { result, error } = await send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+  if (error) throw new Error(error.message);
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] ?? 'The page threw an error.');
+  return result.result.value;
+}
+
+async function open() {
+  shell(`am start -W -n ${PACKAGE}/.MainActivity`);
+  const pid = await until(() => quiet(`pidof ${PACKAGE}`).trim(), 'the app process');
+  adb('forward', `tcp:${PORT}`, `localabstract:webview_devtools_remote_${pid}`);
+  const target = await until(async () => {
+    try {
+      return (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find(({ type, url }) => type === 'page' && url.startsWith('https://localhost'));
+    } catch {
+      return null;
+    }
+  }, 'the WebView');
+  socket?.close();
+  socket = new WebSocket(target.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]*/, `ws://127.0.0.1:${PORT}`));
+  calls = Object.assign(new Map(), { next: 0 });
+  socket.addEventListener('message', ({ data }) => { const answer = JSON.parse(data); calls.get(answer.id)?.(answer); });
+  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', () => reject(new Error('The WebView refused the connection.'))); });
+  await page(`${HELPERS} await sw.wait(() => document.querySelector('nav button'), 'the dock'); await new Promise((resolve) => setTimeout(resolve, 2500));`);
+}
+
+const dock = (name) => page(`await sw.click('${name}', 'nav');`);
+const drawer = (name) => page(`if (!document.querySelector('[data-drawer]')) await sw.click('Open menu'); await sw.click('${name}', '[data-drawer]');`);
+const reaches = (url) => page(`try { await fetch('${url}', { mode: 'no-cors', cache: 'no-store' }); return true; } catch { return false; }`);
+
+async function step(name, work) {
+  try {
+    const detail = await work();
+    passed.push(detail ? `${name}: ${detail}` : name);
+    console.log(`ok   ${passed.at(-1)}`);
+  } catch (error) {
+    const crash = quiet('logcat -d -s AndroidRuntime:E Capacitor/Console:E chromium:E').split('\n').slice(-12).join(' / ');
+    const seen = screen().map(({ text }) => text).filter(Boolean).slice(0, 30).join(' | ');
+    throw new Error(`${name}: ${error.message}\nPassed before: ${passed.join('; ')}\nScreen: ${seen}\nLog: ${crash}`);
+  }
+}
+
+async function wholeApp() {
+  quiet(`pm uninstall ${PACKAGE}`);
+  quiet('rm -f /sdcard/Download/stitch-wright-*');
+  adb('install', join(folder, 'app-offline-debug.apk'));
+  await open();
+
+  await step('native status', async () => {
+    await page(`await sw.fill('Presentation role', 'admin');`);
+    await dock('Inspector');
+    await page(`await sw.has('[data-inspector=gate]', 'Android permissions');`);
+    const rows = await page(`return Object.fromEntries([...document.querySelectorAll('[data-inspector=gate] tr')].map((row) => [row.cells[0].innerText, row.cells[1].innerText]));`);
+    const state = await page(`return sw.text('[data-gate]');`);
+    expect(rows['Android file bridge'] === 'Available', 'The file bridge is not available.');
+    expect(rows['Android permissions'] === 'None', `The app holds ${rows['Android permissions']}.`);
+    expect(state !== 'RESTRICTED', 'Storage or encryption is missing.');
+    return `${state}, Android ${rows.Android}`;
+  });
+  await step('no network in the offline app', async () => expect(!(await reaches('https://github.com')), 'The offline app reached the network.'));
+  await step('swatch and pattern', async () => {
+    await dock('Gauge Lab');
+    await page(`for (const [key, value] of [['stitches', 24], ['spanMm', 101], ['rows', 34]]) sw.put(document.querySelector('[data-swatch=' + key + ']'), value);
+      await sw.has('[data-gauge]', '23.76'); await sw.click('Start a pattern with this gauge');
+      await sw.fill('Name', 'Pocket Hat'); await sw.fill('Start stitches', '96'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Pocket Hat');`);
+  });
+  await step('chart painted by touch', async () => {
+    await dock('Chart Studio');
+    await page(`await sw.fill('Chart name', 'Touch test'); await sw.fill('Stitches (columns)', '6'); await sw.fill('Rows', '4'); await sw.click('Create chart');
+      (await sw.wait(() => document.querySelector('[data-symbol=P]'), 'the palette')).click();
+      document.querySelector('[data-chart-grid]').scrollIntoView({ block: 'center' }); await new Promise((resolve) => setTimeout(resolve, 600));`);
+    const spot = await page(`const box = document.querySelector('[data-chart-grid]').getBoundingClientRect(); return { x: box.left, y: box.top, wide: box.width, high: box.height, scale: devicePixelRatio };`);
+    const web = await until(() => screen().find(({ type }) => type === 'android.webkit.WebView'), 'the WebView bounds', 20);
+    const at = (x, y) => `${Math.round(web.left + (spot.x + x) * spot.scale)} ${Math.round(web.top + (spot.y + y) * spot.scale)}`;
+    // The row labels are 112 px wide and the column labels 22 px high; a cell is 28 px. This crosses three cells of the top row.
+    shell(`input swipe ${at(126, 36)} ${at(182, 36)} 600`);
+    await page(`await sw.wait(() => /p[1-9]/.test(sw.text('[data-written]')), 'purl stitches after the swipe'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Touch test');`);
+    return page(`return sw.text('[data-written]').replace(/\\s+/g, ' ');`);
+  });
+  await step('a cancelled save leaves no file and no error', async () => {
+    await drawer('Backup');
+    await page(`await sw.click('Export backup');`);
+    await leavePicker();
+    await page(`await sw.wait(() => !sw.text('[data-drawer]').includes('Building the backup'), 'the end of the export');`);
+    expect(!(await page(`return sw.text('[data-exported]');`)), 'A cancelled export was reported as done.');
+    expect(!quiet('ls /sdcard/Download').includes('stitch-wright-'), 'A cancelled export left a file.');
+  });
+  const name = await page(`return 'stitch-wright-' + new Date().toISOString().slice(0, 10) + '.zip';`);
+  await step('backup saved through the system picker', async () => {
+    await page(`await sw.click('Export backup');`);
+    await tap(({ id, text, enabled }) => enabled && (id === 'android:id/button1' || /^save$/i.test(text)), 'the Save button');
+    await page(`await sw.has('[data-exported]', 'Exported');`);
+    rmSync(name, { force: true });
+    adb('pull', `/sdcard/Download/${name}`, name);
+    const files = unzipSync(readFileSync(name));
+    rmSync(name);
+    expect(strFromU8(files['manifest.json']).includes('exportedAt'), 'The saved backup has no manifest.');
+    return `${Object.keys(files).length} files in ${name}`;
+  });
+  await step('reset, then restore from the saved file', async () => {
+    await page(`const phrase = document.querySelector('[data-reset-phrase]'); sw.put(phrase, 'RESET STITCH-WRIGHT'); await sw.click('Reset vault');
+      (await sw.wait(() => document.querySelector('[data-confirm]'), 'the confirmation')).click(); await new Promise((resolve) => setTimeout(resolve, 1500));`);
+    await drawer('Patterns');
+    await page(`await sw.has('[data-drawer]', 'No patterns saved yet.');`);
+    await drawer('Backup');
+    await page(`await sw.click('Choose a backup file');`);
+    await tap(({ text }) => text === name, `${name} in the picker`);
+    await page(`await sw.has('[data-restore-report]', 'Every file matches its checksum.'); await sw.click('Merge backup'); await sw.has('[data-toast]', 'Restore finished');`);
+    await drawer('Patterns');
+    await page(`await sw.has('[data-drawer]', 'Pocket Hat');`);
+  });
+  await step('the Back button closes the drawer, leaves the chart, then exits', async () => {
+    back();
+    await page(`await sw.wait(() => !document.querySelector('[data-drawer]'), 'a closed drawer');`);
+    await dock('Chart Studio');
+    back();
+    await page(`await sw.wait(() => document.querySelector('nav button[aria-current]')?.textContent.trim() === 'Patterns', 'the Patterns workspace');`);
+    expect(inFront(), 'The app closed too early.');
+    back();
+    await until(() => !inFront(), 'the app to close', 20);
+  });
+  await step('data survives a forced stop', async () => {
+    shell(`am force-stop ${PACKAGE}`);
+    await open();
+    await dock('Patterns');
+    await page(`await sw.has('[data-pattern-list]', 'Pocket Hat');`);
+    await dock('Chart Studio');
+    await page(`await sw.has('[data-chart-list]', 'Touch test');`);
+  });
+  await step('the sync app reaches the network and keeps the data', async () => {
+    adb('install', '-r', join(folder, 'app-sync-debug.apk'));
+    await open();
+    expect(await reaches('https://github.com'), 'The sync app could not reach the network.');
+    await dock('Patterns');
+    await page(`await sw.has('[data-pattern-list]', 'Pocket Hat');`);
+  });
+  socket.close();
+}
+
+// The release APKs cannot be debugged, so this reads the screen instead.
+const starts = (variant) => step(`release ${variant} APK installs and opens`, async () => {
+  quiet(`pm uninstall ${PACKAGE}`);
+  adb('install', join(folder, `stitch-wright-${variant}.apk`));
+  shell('logcat -c');
+  shell(`am start -W -n ${PACKAGE}/.MainActivity`);
+  await until(() => screen().some(({ text }) => text.includes('Count every stitch before you cast on.')), 'the first screen');
+  expect(inFront(), 'The app is not in front.');
+  expect(!quiet('logcat -d -s AndroidRuntime:E').includes(PACKAGE), 'The app crashed.');
+});
+
+const annotate = (level, title, text) => console.log(`::${level} title=${title}::${text.replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
+
+try {
+  await wholeApp();
+  for (const variant of ['offline', 'sync']) await starts(variant);
+  annotate('notice', 'APK test', `${passed.length} passed\n${passed.join('\n')}`);
+  process.exit(0);
+} catch (error) {
+  annotate('error', 'APK test', error.message);
+  process.exit(1);
+}

@@ -60,9 +60,20 @@ The workflow "Build and bundle APK" in GitHub Actions builds two APKs and checks
 | `stitch-wright-offline.apk` | none |
 | `stitch-wright-sync.apk` | INTERNET |
 
-Download the `stitch-wright-apks` artifact from a finished run. It includes a SHA-256 file for each APK. The Inspector workspace in the app can compare an APK with a known checksum.
+Download them from [Releases](https://github.com/kennedy-blip/stitch-wright/releases/latest). Each APK has a SHA-256 file beside it. They need Android 6 or later with Android System WebView 111 or later.
 
-Without a release key, each run signs with a new debug key. Android then refuses to install a later build over an earlier one: export a backup, uninstall, and install again. To sign every build with the same key, add these repository secrets:
+Before a release, the workflow installs the APKs on an Android 14 emulator and uses them: touch painting, saving a backup through the system file picker, restoring it, the Back button and a restart.
+
+A push to `main` publishes the version in `package.json` as a tag and a release. To publish again, raise that version.
+
+Without a release key, each run signs with a new debug key. Android then refuses to install a later build over an earlier one: export a backup, uninstall, and install again. To sign every build with the same key, create one, keep a safe copy, and turn it into text:
+
+```sh
+keytool -genkeypair -v -keystore release.keystore -alias stitchwright -keyalg RSA -keysize 4096 -validity 10000
+base64 -w 0 release.keystore
+```
+
+Then add these repository secrets. The first one is the text from the last command:
 
 - `STITCHWRIGHT_KEYSTORE_BASE64`
 - `STITCHWRIGHT_KEYSTORE_PASSWORD`

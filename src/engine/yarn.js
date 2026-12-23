@@ -47,7 +47,12 @@ export function allocateYarn(needMetres, lots, targetColourwayLower = null) {
     return result('OK_SINGLE_LOT', [{ id: ranked[0].id, metres: needMetres }], 0, false);
   }
 
-  const groups = Object.values(Object.groupBy(ranked, (lot) => JSON.stringify([lot.colourwayLower, lot.dyeLot])));
+  const byKey = new Map();
+  for (const lot of ranked) {
+    const key = JSON.stringify([lot.colourwayLower, lot.dyeLot]);
+    byKey.set(key, [...(byKey.get(key) ?? []), lot]);
+  }
+  const groups = [...byKey.values()];
   const best = groups.toSorted((a, b) => totalOf(b) - totalOf(a) || byLot(a[0], b[0]))[0];
   if (totalOf(best) >= needMetres) {
     const ordered = best.toSorted((a, b) => byRemaining(a, b) || compareText(a.id, b.id));

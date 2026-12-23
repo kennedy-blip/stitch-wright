@@ -13,7 +13,12 @@ const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 const POLL_MS = 60000;
 
 export function relayBase(text) {
-  const url = URL.canParse(text) ? new URL(text) : fail('SYNC_URL', 'Enter a full relay address, such as https://relay.example.');
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    fail('SYNC_URL', 'Enter a full relay address, such as https://relay.example.');
+  }
   // The published app's content policy refuses http, so a plain local relay works only on the development server.
   const local = import.meta.env.DEV && url.protocol === 'http:' && LOOPBACK.has(url.hostname);
   if (url.protocol !== 'https:' && !local) fail('SYNC_URL', 'The relay address must start with https://.');

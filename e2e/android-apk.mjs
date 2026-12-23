@@ -236,7 +236,7 @@ async function wholeApp() {
   await step('an unsaved pattern survives a new text size and new colours', async () => {
     const colours = { 'android.theme.customization.system_palette': 'B3261E', 'android.theme.customization.accent_color': 'B3261E', 'android.theme.customization.color_source': 'preset' };
     await dock('Patterns');
-    await page(`await sw.click('New pattern'); await sw.fill('Start stitches', '77');`);
+    await page(`await sw.click('All patterns'); await sw.click('New pattern'); await sw.fill('Start stitches', '77');`);
     await sleep(1000);
     for (const [what, change] of [
       ['larger text', 'settings put system font_scale 1.3'],

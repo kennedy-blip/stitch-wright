@@ -69,10 +69,14 @@ function ending() {
   return [`running ${quiet(`pidof ${PACKAGE}`).trim() || 'no'}`, ...exit, ...events, ...frozen].join(' / ');
 }
 
+// One Back can close only the keyboard. Another one must wait, because it would reach the app itself if the picker closes slowly.
 async function leavePicker() {
   await until(() => !inFront(), 'the file picker');
   await sleep(1500);
-  for (let i = 0; i < 4 && !inFront(); i += 1) { back(); await sleep(1500); }
+  for (let i = 0; i < 3 && !inFront(); i += 1) {
+    back();
+    await until(inFront, 'the app', 12).catch(() => {});
+  }
   expect(inFront(), 'The app did not come back after the picker was closed.');
 }
 
@@ -219,11 +223,13 @@ async function wholeApp() {
     await page(`await sw.click('Export backup');`);
     await leavePicker();
     await page(`await sw.wait(() => !sw.text('[data-drawer]').includes('Building the backup'), 'the end of the export');`);
+    expect(await page(`return Boolean(document.querySelector('[data-drawer]'));`), 'The drawer closed together with the picker.');
     expect(!(await page(`return sw.text('[data-exported]');`)), 'A cancelled export was reported as done.');
     expect(!quiet('ls /sdcard/Download').includes('stitch-wright-'), 'A cancelled export left a file.');
   });
-  const name = await page(`return 'stitch-wright-' + new Date().toISOString().slice(0, 10) + '.zip';`);
+  let name;
   await step('backup saved through the system picker', async () => {
+    name = await page(`return 'stitch-wright-' + new Date().toISOString().slice(0, 10) + '.zip';`);
     await drawer('Backup');
     await page(`await sw.click('Export backup');`);
     await tapInPicker(({ id, text, enabled }) => enabled && (id === 'android:id/button1' || /^save$/i.test(text)), 'the Save button');

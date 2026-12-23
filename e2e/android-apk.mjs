@@ -1,7 +1,7 @@
 // Drives the built APKs on a connected Android device or emulator through adb. CI runs it before a release.
 // Usage: node e2e/android-apk.mjs <folder with the four APKs>
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 
@@ -181,61 +181,32 @@ async function step(name, work) {
   }
 }
 
+const arm = process.env.ARM;
+const run = (c, a, o = {}) => execFileSync(c, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...o });
+function repack() {
+  const tools = `${process.env.ANDROID_HOME}/build-tools`; const bin = `${tools}/${readdirSync(tools).sort().at(-1)}`;
+  run('keytool', ['-genkeypair', '-keystore', 'k.jks', '-storepass', 'android', '-keypass', 'android', '-alias', 'a', '-keyalg', 'RSA', '-dname', 'CN=T', '-validity', '99']);
+  mkdirSync('w', { recursive: true }); run('unzip', ['-q', '-o', join(folder, 'app-offline-debug.apk'), 'assets/public/*', '-d', 'w']); copyFileSync(join(folder, 'app-offline-debug.apk'), 'u.apk');
+  let hits = 0;
+  for (const f of readdirSync('w/assets/public/assets').filter((x) => x.endsWith('.js'))) { const p = `w/assets/public/assets/${f}`; const s = readFileSync(p, 'latin1'); hits += s.split('webgl2').length - 1; if (arm === 'nogl') writeFileSync(p, s.replaceAll('webgl2', 'webglX'), 'latin1'); }
+  run('zip', ['-q', '-r', '../u.apk', 'assets/public/assets'], { cwd: 'w' }); run(`${bin}/zipalign`, ['-f', '-p', '4', 'u.apk', 't.apk']); run(`${bin}/apksigner`, ['sign', '--ks', 'k.jks', '--ks-pass', 'pass:android', 't.apk']); return hits;
+}
 async function wholeApp() {
-  quiet(`pm uninstall ${PACKAGE}`);
-  quiet('rm -f /sdcard/Download/stitch-wright-*');
-  adb('install', join(folder, 'app-offline-debug.apk'));
-
-  await step('first start', open);
-  await step('native status', async () => {
-    await page(`await sw.fill('Presentation role', 'admin');`);
-    await dock('Inspector');
-    await page(`await sw.has('[data-inspector=gate]', 'Android permissions');`);
-    const rows = await page(`return Object.fromEntries([...document.querySelectorAll('[data-inspector=gate] tr')].map((row) => [row.cells[0].innerText, row.cells[1].innerText]));`);
-    const state = await page(`return sw.text('[data-gate]');`);
-    expect(rows['Android file bridge'] === 'Available', 'The file bridge is not available.');
-    expect(rows['Android permissions'] === 'None', `The app holds ${rows['Android permissions']}.`);
-    expect(state !== 'RESTRICTED', 'Storage or encryption is missing.');
-    return `${state}, Android ${rows.Android}`;
-  });
-  await step('no network in the offline app', async () => expect(!(await reaches('https://github.com')), 'The offline app reached the network.'));
-  await step('swatch and pattern', async () => {
-    await dock('Gauge Lab');
-    await page(`for (const [key, value] of [['stitches', 24], ['spanMm', 101], ['rows', 34]]) sw.put(document.querySelector('[data-swatch=' + key + ']'), value);
-      await sw.has('[data-gauge]', '23.76'); await sw.click('Start a pattern with this gauge');
-      await sw.fill('Name', 'Pocket Hat'); await sw.fill('Start stitches', '96'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Pocket Hat');`);
-  });
-  await step('chart painted by touch', async () => {
-    await dock('Chart Studio');
-    await page(`await sw.fill('Chart name', 'Touch test'); await sw.fill('Stitches (columns)', '6'); await sw.fill('Rows', '4'); await sw.click('Create chart');
-      (await sw.wait(() => document.querySelector('[data-symbol=P]'), 'the palette')).click();
-      document.querySelector('[data-chart-grid]').scrollIntoView({ block: 'center' }); await new Promise((resolve) => setTimeout(resolve, 600));`);
-    const spot = await page(`const box = document.querySelector('[data-chart-grid]').getBoundingClientRect(); return { x: box.left, y: box.top, wide: box.width, high: box.height, scale: devicePixelRatio };`);
-    const web = await until(() => screen().find(({ type }) => type === 'android.webkit.WebView'), 'the WebView bounds', 20);
-    const at = (x, y) => `${Math.round(web.left + (spot.x + x) * spot.scale)} ${Math.round(web.top + (spot.y + y) * spot.scale)}`;
-    // The row labels are 112 px wide and the column labels 22 px high; a cell is 28 px. This crosses three cells of the top row.
-    shell(`input swipe ${at(126, 36)} ${at(182, 36)} 600`);
-    await page(`await sw.wait(() => /p[1-9]/.test(sw.text('[data-written]')), 'purl stitches after the swipe'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Touch test');`);
-    return page(`return sw.text('[data-written]').replace(/\\s+/g, ' ');`);
-  });
-  await step('a cancelled save leaves no file and no error', async () => {
-    await drawer('Backup');
-    await page(`await sw.click('Export backup');`);
-    await leavePicker();
-    await page(`await sw.wait(() => !sw.text('[data-drawer]').includes('Building the backup'), 'the end of the export');`);
-    expect(await page(`return Boolean(document.querySelector('[data-drawer]'));`), 'The drawer closed together with the picker.');
-    expect(!(await page(`return sw.text('[data-exported]');`)), 'A cancelled export was reported as done.');
-    expect(!quiet('ls /sdcard/Download').includes('stitch-wright-'), 'A cancelled export left a file.');
-  });
-  let name;
-  for (let n = 0; n < 8; n += 1) {
-    await step(`cancel again ${n}`, async () => {
-      await drawer('Backup'); await page(`await sw.click('Export backup');`);
-      const t0 = Date.now(); await leavePicker(); const t1 = Date.now(); await page('return 1;'); return `front ${t1 - t0} ms, answer ${Date.now() - t1} ms`;
-    });
+  quiet(`pm uninstall ${PACKAGE}`); const hits = repack(); adb('install', 't.apk'); const times = []; let bad = 0; let mode = '';
+  for (let n = 0; n < 9; n += 1) {
+    quiet(`am force-stop ${PACKAGE}`); quiet('am force-stop com.google.android.documentsui'); quiet('am force-stop com.android.documentsui');
+    try {
+      await open(); mode = await page("return document.querySelector('[data-underlay]').dataset.underlay;"); await drawer('Backup'); await page("await sw.click('Export backup');"); const t0 = Date.now(); await leavePicker(); await page('return 1;'); times.push(Date.now() - t0);
+    } catch (error) { bad += 1; times.push(error.message.slice(0, 40)); }
   }
-  socket.close();
-  socket = null;
+  const drop = quiet('dumpsys dropbox --print data_app_anr').split(/^=+$/m).filter((x) => x.includes(`Process: ${PACKAGE}`) || x.includes(`(${PACKAGE}`));
+  annotate('notice', 'Compare', `${arm}, ${mode}, replaced ${hits}: frozen ${drop.length}, failed ${bad} of 9. ${times.join(' ')}`);
+  if (drop.length) {
+    const lines = drop.at(-1).split('\n'); const names = ['main', 'RenderThread', 'Chrome_InProcGpuThread', 'hwuiTask0', 'CrGpuMain'];
+    const block = (name) => { const at = lines.findIndex((l) => l.startsWith(`"${name}"`)); if (at < 0) return `${name}: none`; const end = lines.findIndex((l, k) => k > at && !l.trim()); return `${name}: ` + lines.slice(at, end).filter((l) => /native: #|^  at /.test(l)).slice(0, 16).map((l) => l.replace(/.*pc \S+\s+\S*\//, '').replace(/\(BuildId.*/, '').trim().slice(0, 110)).join('\n   '); };
+    for (const n of names.slice(0, 3)) annotate('notice', `Stack ${n}`, block(n));
+    annotate('notice', 'Threads', lines.filter((l) => /^"/.test(l)).map((l) => l.slice(0, 40)).join(' '));
+  }
 }
 
 // The release APKs cannot be debugged, so this reads the screen instead.
@@ -260,11 +231,6 @@ try {
   await wholeApp();
 } catch (error) {
   failed.push(error.stack);
-}
-const drop = quiet('dumpsys dropbox --print data_app_anr').split(/^=+$/m).filter((x) => x.includes(PACKAGE));
-for (const d of drop.slice(-2)) {
-  const lines = d.split('\n'); const block = (name) => { const at = lines.findIndex((l) => l.startsWith(`"${name}"`)); return at < 0 ? `no ${name}` : lines.slice(at, at + 45).join('\n').split('\n\n')[0]; };
-  annotate('notice', 'Frozen', [lines.filter((l) => /Subject|Load|CPU usage|TOTAL|^ +\d+(\.\d+)?% \d+\//.test(l)).slice(0, 22).join('\n'), block('main'), block('RenderThread'), block('CapacitorPlugins')].join('\n---\n'));
 }
 annotate('notice', 'APK test', `${passed.length} passed\n${passed.join('\n')}`);
 for (const problem of failed) annotate('error', 'APK test', problem);

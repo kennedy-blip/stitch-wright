@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# Naming the shell also turns on pipefail.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: apk-${{ github.ref }}
   cancel-in-progress: true
@@ -105,7 +110,9 @@ jobs:
           mkdir -p artifacts
           for variant in offline sync; do
             cp "android/app/build/outputs/apk/$variant/release/app-$variant-release.apk" "artifacts/stitch-wright-$variant.apk"
-            scripts/verify-apk.sh "$variant" "artifacts/stitch-wright-$variant.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+            result="$(scripts/verify-apk.sh "$variant" "artifacts/stitch-wright-$variant.apk")"
+            echo "$result" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=stitch-wright-$variant.apk::$result"
           done
       - run: node scripts/prepare-apk-hub.mjs
       - uses: actions/upload-artifact@v7

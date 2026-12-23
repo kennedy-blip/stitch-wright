@@ -28,6 +28,10 @@ version="$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
 permissions="$("$tools/aapt2" dump permissions "$apk" | sed -n "s/^\(uses-\)\{0,1\}permission[^:]*: \(name=\)\{0,1\}'\{0,1\}\([^']*\)'\{0,1\}.*/\3/p" | sort -u)"
 [ "$permissions" = "$expected" ] || fail "the permissions are [$permissions], expected [$expected]"
 
+# AndroidX uses this entry to fetch an emoji font through Google Play services.
+manifest="$("$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk")"
+if grep -q "EmojiCompatInitializer" <<<"$manifest"; then fail "it asks Google Play services for a font"; fi
+
 listing="$(unzip -Z1 "$apk")"
 grep -qx "assets/public/index.html" <<<"$listing" || fail "the web app is not inside"
 if grep -Eq "\.(ts|tsx|map)$" <<<"$listing"; then fail "a TypeScript or source map file is inside"; fi

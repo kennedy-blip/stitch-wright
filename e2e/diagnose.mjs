@@ -18,16 +18,17 @@ for (const [k, v] of Object.entries(pages)) writeFileSync(`${root}/t/${k}.html`,
 spawn('python3', ['-m', 'http.server', '4173', '-d', root], { stdio: 'ignore', detached: true }).unref();
 adb('reverse', 'tcp:4173', 'tcp:4173'); await sleep(45000);
 const rows = [];
-for (const path of [...Object.keys(pages).map((k) => `t/${k}.html`), 'index.html', 't/plain.html', 'index.html']) {
+for (const path of ['t/plain.html', 't/segoe.html', 't/local.html', 't/emoji.html', 't/webgl.html', 'index.html']) {
   sh(`am force-stop ${W}`); await sleep(1500);
   sh(`am start -W -n ${W}/.WebViewBrowserActivity -a android.intent.action.VIEW -d 'http://localhost:4173/${path}'`); await sleep(5000);
-  rows.push(`${path}: ${link(W)}`);
+  sh('uiautomator dump /data/local/tmp/u.xml'); const shown = [...sh('cat /data/local/tmp/u.xml').matchAll(/text="([^"]+)"/g)].map((m) => m[1]).slice(0, 5).join('|').slice(0, 90);
+  rows.push(`${path}: ${link(W)} [${shown}]`);
 }
 note('pages in the plain WebView', rows.join('\n'));
 sh(`am force-stop ${W}`);
 
 adb('install', 'new/app-offline-debug.apk');
-sh(`am start -W --start-profiler /data/local/tmp/start.trace -n ${P}/.MainActivity`); await sleep(15000);
+sh(`am start -W --start-profiler /data/local/tmp/start.trace --streaming -n ${P}/.MainActivity`); await sleep(15000);
 const linked = link(P); sh(`am profile stop ${P}`); await sleep(6000); adb('pull', '/data/local/tmp/start.trace', 'start.trace');
 const file = readFileSync('start.trace'); const head = file.indexOf('*end\n') + 5; const text = file.subarray(0, head).toString('latin1');
 const section = (n) => text.split(`*${n}\n`)[1]?.split('\n*')[0].split('\n') ?? [];
@@ -38,8 +39,9 @@ const stacks = new Map(); const seen = new Set();
 for (let at = from; at + size <= data.length; at += size) {
   const thread = data.readUInt16LE(at); const raw = data.readUInt32LE(at + 2); const id = (raw & ~3) >>> 0;
   const stack = stacks.get(thread) ?? stacks.set(thread, []).get(thread);
-  if ((raw & 3) === 0) { stack.push(id); if (/acquire\w*Provider$|FontsContract\w*\.(get|fetch|request)|AndroidFontLookup/.test(methods.get(id) ?? '')) seen.add(`[${threads.get(thread)}] ${stack.slice(-26).map((i) => methods.get(i) ?? i).reverse().join('\n  < ')}`); } else stack.pop();
+  if ((raw & 3) === 0) { stack.push(id); if (/acquire(Unstable)?(ContentProviderClient|Provider)$/.test(methods.get(id) ?? '')) seen.add(`[${threads.get(thread)}] ${stack.slice(-26).map((i) => methods.get(i) ?? i).reverse().join('\n  < ')}`); } else stack.pop();
 }
 const found = [...seen];
 note('trace', `${linked}\nmethods ${methods.size}, stacks ${found.length}\n${[...new Set([...methods.values()].filter((m) => /FontsContract|FontLookup|FontRequest|FontProvider|EmojiCompat/.test(m)))].slice(0, 40).join('\n')}`);
-const font = found.filter((x) => /Font/.test(x)); note('callers', (font.length ? font : found).slice(0, 5).join('\n\n'));
+const own = found.filter((x) => !/Settings\$/.test(x)); const font = own.filter((x) => /Font|gms/i.test(x));
+note('callers', `${font.length} of ${own.length} of ${found.length}\n${(font.length ? font : own).slice(0, 3).join('\n\n')}\n\n== every root\n${[...new Set(own.map((x) => x.split('\n  < ').filter((m) => !/^(\[|android\.(app|content)|java|androidx\.startup)/.test(m)).slice(0, 3).join(' < ')))].slice(0, 25).join('\n')}`);

@@ -39,9 +39,24 @@ function screen() {
   });
 }
 
-async function tap(match, what) {
-  const { left, top, right, bottom } = await until(() => screen().find(match), what, 20);
-  shell(`input tap ${Math.round((left + right) / 2)} ${Math.round((top + bottom) / 2)}`);
+// The picker ignores a tap while its list is still moving, so this waits for a steady place and checks that the picker closed.
+async function tapInPicker(match, what) {
+  for (let tries = 0; tries < 4; tries += 1) {
+    let before;
+    const spot = await until(() => {
+      const found = screen().find(match);
+      const place = found && `${Math.round((found.left + found.right) / 2)} ${Math.round((found.top + found.bottom) / 2)}`;
+      const steady = place && place === before;
+      before = place;
+      return steady && place;
+    }, what, 20);
+    shell(`input tap ${spot}`);
+    for (let i = 0; i < 10; i += 1) {
+      if (inFront()) return;
+      await sleep(500);
+    }
+  }
+  throw new Error(`The picker stayed open after a tap on ${what}.`);
 }
 
 // Why Android ended the app, in its own words.
@@ -117,7 +132,9 @@ async function open() {
   calls = Object.assign(new Map(), { next: 0 });
   socket.addEventListener('message', ({ data }) => { const answer = JSON.parse(data); calls.get(answer.id)?.(answer); });
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', () => reject(new Error('The WebView refused the connection.'))); });
-  await page(`${HELPERS} await sw.wait(() => document.querySelector('nav button'), 'the dock'); await new Promise((resolve) => setTimeout(resolve, 2500));`);
+  const ready = () => page(`${HELPERS} await sw.wait(() => document.querySelector('nav button'), 'the dock'); await new Promise((resolve) => setTimeout(resolve, 2500)); return true;`);
+  // The first page can still be loading, which ends any code that already runs in it.
+  await until(() => ready().catch((error) => { if (/context/i.test(error.message)) return false; throw error; }), 'a loaded page', 5);
 }
 
 const dock = (name) => page(`await sw.click('${name}', 'nav');`);
@@ -190,7 +207,7 @@ async function wholeApp() {
   await step('backup saved through the system picker', async () => {
     await drawer('Backup');
     await page(`await sw.click('Export backup');`);
-    await tap(({ id, text, enabled }) => enabled && (id === 'android:id/button1' || /^save$/i.test(text)), 'the Save button');
+    await tapInPicker(({ id, text, enabled }) => enabled && (id === 'android:id/button1' || /^save$/i.test(text)), 'the Save button');
     await page(`await sw.has('[data-exported]', 'Exported');`);
     rmSync(name, { force: true });
     adb('pull', `/sdcard/Download/${name}`, name);
@@ -207,7 +224,7 @@ async function wholeApp() {
     await page(`await sw.has('[data-drawer]', 'No patterns saved yet.');`);
     await drawer('Backup');
     await page(`await sw.click('Choose a backup file');`);
-    await tap(({ text }) => text === name, `${name} in the picker`);
+    await tapInPicker(({ text }) => text === name, `${name} in the picker`);
     await page(`await sw.has('[data-restore-report]', 'Every file matches its checksum.'); await sw.click('Merge backup'); await sw.has('[data-toast]', 'Restore finished');`);
     await drawer('Patterns');
     await page(`await sw.has('[data-drawer]', 'Pocket Hat');`);

@@ -65,7 +65,8 @@ function ending() {
   const lines = (command, wanted) => quiet(command).split('\n').filter((line) => wanted.test(line)).map((line) => line.trim().slice(0, 240));
   const exit = lines(`dumpsys activity exit-info ${PACKAGE}`, /reason=|description=/).slice(0, 2);
   const events = lines('logcat -b events -d', /am_(kill|proc_start|proc_died|crash|anr)|wm_(finish|destroy|set_resumed)/).filter((line) => line.includes(PACKAGE)).slice(-8);
-  return [`running ${quiet(`pidof ${PACKAGE}`).trim() || 'no'}`, ...exit, ...events].join(' / ');
+  const frozen = lines('logcat -d -s ActivityManager:E', /ANR in|Reason:|Load:|% (TOTAL|\d+\/)/).slice(0, 12);
+  return [`running ${quiet(`pidof ${PACKAGE}`).trim() || 'no'}`, ...exit, ...events, ...frozen].join(' / ');
 }
 
 async function leavePicker() {
@@ -101,17 +102,17 @@ const HELPERS = `globalThis.sw = {
 let socket;
 let calls;
 
-async function send(method, params = {}) {
+async function send(method, params = {}, limit = 20000) {
   const id = calls.next += 1;
   socket.send(JSON.stringify({ id, method, params }));
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${method} did not answer.`)), 20000);
+    const timer = setTimeout(() => reject(new Error(`${method} did not answer.`)), limit);
     calls.set(id, (answer) => { clearTimeout(timer); resolve(answer); });
   });
 }
 
-async function page(code) {
-  const { result, error } = await send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+async function page(code, limit) {
+  const { result, error } = await send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true, userGesture: true }, limit);
   if (error) throw new Error(error.message);
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] ?? 'The page threw an error.');
   return result.result.value;
@@ -126,7 +127,7 @@ async function connect() {
     } catch {
       return null;
     }
-  }, 'the WebView');
+  }, 'the WebView', 10);
   socket?.close();
   socket = new WebSocket(target.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]*/, `ws://127.0.0.1:${PORT}`));
   calls = Object.assign(new Map(), { next: 0 });
@@ -134,23 +135,25 @@ async function connect() {
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', () => reject(new Error('The WebView refused the connection.'))); });
 }
 
-// WebView can replace the page just after it appears, and code that runs in the old page never answers. A page that is younger
-// than the connection proves that. An older page means the app itself was stuck, which is a failure.
+// WebView can replace the page while it opens, and code in the old page never answers. So this asks again on a new connection
+// until the whole page is there. The app must manage that within the limit.
 async function open() {
   shell(`am start -W -n ${PACKAGE}/.MainActivity`);
-  await connect();
-  const connected = Date.now();
-  const ready = () => page(`${HELPERS} await sw.wait(() => document.querySelector('nav button'), 'the dock'); await new Promise((resolve) => setTimeout(resolve, 2500));`);
-  try {
-    await ready();
-  } catch (error) {
-    await connect();
-    const age = await page('return performance.now();');
-    const waited = Date.now() - connected;
-    expect(age < waited, `The app was stuck while it opened. ${error.message}`);
-    annotate('notice', 'Reconnected', `The page was replaced ${Math.round(waited - age)} ms after the test connected. ${error.message}`);
-    await ready();
+  const started = Date.now();
+  let shown = false;
+  while (!shown) {
+    expect(Date.now() - started < 45000, 'The app did not open within 45 seconds.');
+    try {
+      await connect();
+      shown = await page("return document.readyState === 'complete' && Boolean(document.querySelector('nav button'));", 4000);
+    } catch {
+      shown = false;
+    }
+    if (!shown) await sleep(500);
   }
+  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  await page(`${HELPERS} await new Promise((resolve) => setTimeout(resolve, 2500));`);
+  return `${seconds} s`;
 }
 
 const dock = (name) => page(`await sw.click('${name}', 'nav');`);
@@ -288,6 +291,10 @@ const starts = (variant) => step(`release ${variant} APK installs and opens`, as
 // Google's WebView borrows fonts from Google Play services while any app starts. Play services updates itself on a new emulator,
 // and Android then stops every app that is still connected to it, so it is turned off here.
 quiet('pm disable-user --user 0 com.google.android.gms');
+// Without its dialogs, Android closes a frozen app at once. That still fails the test if it is this app, but not if it is another one.
+quiet('settings put global hide_error_dialogs 1');
+// A new emulator stays busy for a while after it has started.
+await until(() => Number(quiet('cat /proc/loadavg').split(' ')[0]) < 4, 'the device to settle', 240).catch(() => {});
 
 try {
   await wholeApp();

@@ -59,6 +59,7 @@ The app needs Chrome, Edge or Android System WebView 111, Firefox 115, Safari 16
 
 - Records stay in one IndexedDB database on the device. There is no account, telemetry, advertising or remote font.
 - On Android, the app runs inside Android System WebView, a separate app from Google. While any WebView app starts, WebView itself may load fonts from Google Play services. If Play services restarts in those first seconds, Android can close the app. Saved work is not affected; open the app again.
+- Android closes and reopens the app's screen when the system text size or colours change. On Android, an unsaved pattern or chart is kept in the vault and comes back as unsaved. Its undo history does not, and neither does a half-filled swatch or yarn form. Backups leave these drafts out. In a browser, the tab asks before it closes with unsaved changes.
 - Clearing the site data deletes the work. Export a backup regularly.
 - If IndexedDB or Web Crypto is missing, the app runs in memory only and says RESTRICTED. Nothing is kept after the tab closes.
 - If WebGL2 is missing, the app draws a simpler background and says SIMULATOR ACTIVE. Every tool still works.

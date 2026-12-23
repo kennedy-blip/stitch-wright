@@ -4,11 +4,12 @@
   import { tweened } from 'svelte/motion';
   import { announcement } from './a11y/focus.js';
   import { resolveShortcut } from './a11y/shortcuts.js';
+  import { readState, removeState, writeState } from './db/state.js';
   import { createUnderlay } from './gl/underlay-engine.js';
   import { listenForBack } from './native/bridge.js';
   import { motionAllowed, onMotionChange, prefs, settle } from './state/prefs.js';
   import {
-    attempt, boot, commit, commitCurrent, dialog, dirty, drawer, editing, gate, preview, step, sync, underlayMode, vault, workspace
+    attempt, boot, chart, commit, commitCurrent, dialog, dirty, drawer, editing, gate, pattern, preview, show, step, sync, underlayMode, vault, workspace
   } from './state/store.js';
   import { rise, vars } from './styles/inline.js';
   import BackupPanel from './components/BackupPanel.svelte';
@@ -57,8 +58,41 @@
     engine?.configure({ ...settings, colors: { base: channels('--base'), yarn: channels('--yarn'), glow: channels('--glow') } });
   });
 
+  // Android can close this page and open it again at any time, for example when the system text size or colours change.
+  // There, unsaved work is also kept in the vault until it is saved or discarded.
+  const kept = { pattern: false, chart: false };
+  const timers = {};
+  let keeping = $state(false);
+
+  async function restoreDrafts() {
+    if (!$gate.capabilities.nativeBridge) return;
+    for (const kind of ['pattern', 'chart']) {
+      const found = await readState($vault, `draft:${kind}`);
+      if (!found) continue;
+      kept[kind] = true;
+      show(kind, found.record, true);
+      workspace.set(found.workspace);
+    }
+    keeping = true;
+  }
+
+  function keepDraft(kind, record, place, unsaved) {
+    clearTimeout(timers[kind]);
+    if (!keeping || !(unsaved || kept[kind])) return;
+    kept[kind] = unsaved;
+    const key = `draft:${kind}`;
+    if (!unsaved) removeState($vault, key).catch(() => {});
+    else timers[kind] = setTimeout(() => writeState($vault, key, { record, workspace: place }).catch(() => {}), 300);
+  }
+
+  $effect(() => keepDraft('pattern', $pattern, $workspace, $dirty.pattern));
+  $effect(() => keepDraft('chart', $chart, $workspace, $dirty.chart));
+
   onMount(() => {
-    attempt(() => boot());
+    attempt(async () => {
+      await boot();
+      await restoreDrafts();
+    });
     engine = createUnderlay(host, { onMode: (mode) => underlayMode.set(mode) });
     onMotionChange(() => { still = !motionAllowed(); });
     listenForBack([
@@ -103,7 +137,7 @@
     actions[shortcut.type](shortcut);
   }
 
-  // Drafts that validate are saved when the app goes to the background; the rest stay in memory as drafts.
+  // Drafts that validate are saved when the app goes to the background; the rest stay drafts.
   async function onvisibilitychange() {
     if (!document.hidden || !$vault) return;
     for (const kind of ['pattern', 'chart']) {

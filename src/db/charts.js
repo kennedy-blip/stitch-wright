@@ -26,8 +26,8 @@ export const listCharts = (vault) => vault.run(['charts'], 'readonly', async (tx
 
 export const getChart = (vault, id) => vault.run(['charts'], 'readonly', (tx) => tx.get('charts', id));
 
-export const saveChart = (vault, draft, label) =>
-  vault.run(['charts', 'revisions', 'vaultState'], 'readwrite', (tx) => saveRecord(tx, 'charts', draft, label));
+export const saveChart = (vault, draft, label, draftKey) =>
+  vault.run(['charts', 'revisions', 'vaultState'], 'readwrite', (tx) => saveRecord(tx, 'charts', draft, label, draftKey));
 
 export const deleteChart = (vault, id) =>
   vault.run(['charts', 'revisions', 'vaultState'], 'readwrite', (tx) => removeRecord(tx, 'charts', id));

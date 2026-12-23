@@ -26,8 +26,8 @@ export const listPatterns = (vault) => vault.run(['patterns'], 'readonly', async
 
 export const getPattern = (vault, id) => vault.run(['patterns'], 'readonly', (tx) => tx.get('patterns', id));
 
-export const savePattern = (vault, draft, label) =>
-  vault.run(['patterns', 'revisions', 'vaultState'], 'readwrite', (tx) => saveRecord(tx, 'patterns', draft, label));
+export const savePattern = (vault, draft, label, draftKey) =>
+  vault.run(['patterns', 'revisions', 'vaultState'], 'readwrite', (tx) => saveRecord(tx, 'patterns', draft, label, draftKey));
 
 export const deletePattern = (vault, id) => vault.run(['patterns', 'charts', 'revisions', 'vaultState'], 'readwrite', async (tx) => {
   const linked = await tx.keys('charts', 'by_patternId', id);

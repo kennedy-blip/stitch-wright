@@ -64,10 +64,13 @@ async function tapInPicker(match, what) {
 function ending() {
   const lines = (command, wanted) => quiet(command).split('\n').filter((line) => wanted.test(line)).map((line) => line.trim().slice(0, 240));
   const exit = lines(`dumpsys activity exit-info ${PACKAGE}`, /reason=|description=/).slice(0, 2);
-  const events = lines('logcat -b events -d', /am_(kill|proc_start|proc_died|crash|anr)|wm_(finish|destroy|set_resumed)/).filter((line) => line.includes(PACKAGE)).slice(-8);
+  const events = lines('logcat -b events -d', /am_(kill|proc_start|proc_died|crash|anr)|wm_(finish|destroy|relaunch|set_resumed)/).filter((line) => line.includes(PACKAGE)).slice(-8);
   const frozen = lines('logcat -d -s ActivityManager:E', /ANR in|Reason:|Load:|% (TOTAL|\d+\/)/).slice(0, 12);
   return [`running ${quiet(`pidof ${PACKAGE}`).trim() || 'no'}`, ...exit, ...events, ...frozen].join(' / ');
 }
+
+// Android rebuilds the screen of an open app when the text size or the colours of the system change. Its page is then a new one.
+const rebuilt = () => quiet('logcat -b events -d').split('\n').some((line) => line.includes('wm_relaunch') && line.includes(PACKAGE));
 
 // One Back can close only the keyboard. Another one must wait, because it would reach the app itself if the picker closes slowly.
 async function leavePicker() {
@@ -139,10 +142,9 @@ async function connect() {
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', () => reject(new Error('The WebView refused the connection.'))); });
 }
 
-// WebView can replace the page while it opens, and code in the old page never answers. So this asks again on a new connection
-// until the whole page is there. The app must manage that within the limit.
-async function open() {
-  shell(`am start -W -n ${PACKAGE}/.MainActivity`);
+// Code in a page that was replaced never answers. So this asks again on a new connection until the whole page is there.
+// The app must manage that within the limit.
+async function opened() {
   const started = Date.now();
   let shown = false;
   while (!shown) {
@@ -161,18 +163,29 @@ async function open() {
   return `loaded after ${loaded} s, ready after ${seconds()} s`;
 }
 
+async function open() {
+  shell(`am start -W -n ${PACKAGE}/.MainActivity`);
+  return opened();
+}
+
 const dock = (name) => page(`await sw.click('${name}', 'nav');`);
 const drawer = (name) => page(`if (!document.querySelector('[data-drawer]')) await sw.click('Open menu'); await sw.click('${name}', '[data-drawer]');`);
 const reaches = (url) => page(`try { await fetch('${url}', { mode: 'no-cors', cache: 'no-store' }); return true; } catch { return false; }`);
 
 // A failed step is reported at the end, so one run shows every problem. The app restarts before the next step.
-async function step(name, work) {
+// A new emulator still picks its colours from the wallpaper while the first steps run. If the log shows that Android rebuilt the screen
+// during a step, that step runs once more and the report says so.
+async function step(name, work, mayRepeat = true) {
   try {
     quiet('logcat -b all -c');
     const detail = await work();
     passed.push(detail ? `${name}: ${detail}` : name);
     console.log(`ok   ${passed.at(-1)}`);
   } catch (error) {
+    if (mayRepeat && rebuilt()) {
+      console.log(`again ${name}: ${error.message}`);
+      return step(`${name} (run again, because Android rebuilt the screen)`, async () => { await open(); return work(); }, false);
+    }
     const crash = quiet('logcat -d -s AndroidRuntime:E Capacitor/Console:E chromium:E').split('\n').slice(-12).join(' / ');
     const seen = screen().map(({ text }) => text).filter(Boolean).slice(0, 30).join(' | ');
     failed.push(`${name}: ${error.message}\nScreen: ${seen}\nEnded: ${ending()}\nLog: ${crash}`);
@@ -180,6 +193,7 @@ async function step(name, work) {
     quiet(`am force-stop ${PACKAGE}`);
     if (socket) await open().catch(() => {});
   }
+  return undefined;
 }
 
 async function wholeApp() {
@@ -219,6 +233,24 @@ async function wholeApp() {
     await page(`await sw.wait(() => /p[1-9]/.test(sw.text('[data-written]')), 'purl stitches after the swipe'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Touch test');`);
     return page(`return sw.text('[data-written]').replace(/\\s+/g, ' ');`);
   });
+  await step('an unsaved pattern survives a new text size and new colours', async () => {
+    const colours = { 'android.theme.customization.system_palette': 'B3261E', 'android.theme.customization.accent_color': 'B3261E', 'android.theme.customization.color_source': 'preset' };
+    await dock('Patterns');
+    await page(`await sw.click('New pattern'); await sw.fill('Start stitches', '77');`);
+    await sleep(1000);
+    for (const [what, change] of [
+      ['larger text', 'settings put system font_scale 1.3'],
+      ['new colours', `settings put secure theme_customization_overlay_packages '${JSON.stringify(colours)}'`],
+      ['normal text', 'settings put system font_scale 1.0']
+    ]) {
+      quiet('logcat -b events -c');
+      shell(change);
+      await until(rebuilt, `Android to rebuild the screen for ${what}`);
+      await opened();
+      await page(`await sw.wait(() => [...document.querySelectorAll('main input')].some((field) => field.value === '77'), 'the draft after ${what}');`);
+    }
+    await page(`await sw.fill('Name', 'Kept Draft'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Kept Draft');`);
+  }, false);
   await step('a cancelled save leaves no file and no error', async () => {
     await drawer('Backup');
     await page(`await sw.click('Export backup');`);
@@ -317,25 +349,12 @@ quiet('settings put global hide_error_dialogs 1');
 // A new emulator stays busy for a while after it has started.
 await until(() => Number(quiet('cat /proc/loadavg').split(' ')[0]) < 4, 'the device to settle', 240).catch(() => {});
 
-quiet(`pm uninstall ${PACKAGE}`); adb('install', '-r', join(folder, 'app-offline-debug.apk')); const out = [];
-const relaunch = () => quiet('logcat -b events -d').split('\n').filter((l) => /wm_relaunch|configuration_changed/.test(l) && /stitch|configuration/.test(l)).map((l) => l.replace(/.* I /, '').trim().slice(0, 150)).join(' ; ');
-await open(); await sleep(60000);
-const changes = {
-  'font size': () => shell('settings put system font_scale 1.3'), 'font size back': () => shell('settings put system font_scale 1.0'),
-  'theme colour': () => shell(`settings put secure theme_customization_overlay_packages '{"android.theme.customization.system_palette":"B3261E","android.theme.customization.accent_color":"B3261E","android.theme.customization.color_source":"preset"}'`),
-  'theme colour 2': () => shell(`settings put secure theme_customization_overlay_packages '{"android.theme.customization.system_palette":"1E6B26","android.theme.customization.accent_color":"1E6B26","android.theme.customization.color_source":"preset"}'`),
-  'dark mode': () => shell('cmd uimode night yes'), 'light mode': () => shell('cmd uimode night no'), rotate: () => shell('cmd window user-rotation lock 1'), 'rotate back': () => shell('cmd window user-rotation lock 0'), 'bold text': () => shell('settings put secure font_weight_adjustment 300')
-};
-let n = 0;
-for (const [name, change] of Object.entries(changes)) {
-  try {
-    n += 1; const draft = `Draft ${n}`;
-    await open(); await dock('Patterns'); await page(`await sw.click('New pattern'); await sw.fill('Name', '${draft}'); await sw.fill('Start stitches', '96'); await sw.fill('Stitches per 10 cm', '20'); await sw.fill('Rows per 10 cm', '28'); sw.mine = true;`).catch((e) => out.push(`  form: ${e.message}`));
-    quiet('logcat -b events -c'); change(); await sleep(8000); await connect();
-    const kept = await page("return Boolean(globalThis.sw?.mine);", 8000); const shown = await page("return document.querySelector('input[type=text], input:not([type])')?.value ?? '';", 8000);
-    await page(`${HELPERS}`, 8000); await sleep(2000);
-    const saved = await page(`return [...document.querySelectorAll('[data-pattern-list], main')].map((x) => x.innerText).join(' ').includes('${draft}') || [...document.querySelectorAll('input')].some((x) => x.value === '${draft}');`, 8000);
-    out.push(`${name}: page kept ${kept}, draft still there ${saved}, first field "${shown}" | ${relaunch()}`);
-  } catch (error) { out.push(`${name}: ERROR ${error.message} | ${relaunch()}`); }
+try {
+  await wholeApp();
+  for (const variant of ['offline', 'sync']) await starts(variant);
+} catch (error) {
+  failed.push(error.stack);
 }
-annotate('notice', 'Compare', out.join('\n')); process.exit(0);
+annotate('notice', 'APK test', `${passed.length} passed\n${passed.join('\n')}`);
+for (const problem of failed) annotate('error', 'APK test', problem);
+process.exit(failed.length ? 1 : 0);

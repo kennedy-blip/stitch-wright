@@ -31,7 +31,7 @@
             </intent-filter>
         </activity>
 
-        <!-- AndroidX would ask Google Play services for an emoji font at every start. The app must not depend on another app, and Android would stop it whenever Play services restarts. -->
+        <!-- AndroidX would ask Google Play services for an emoji font at every start. This app draws its text in the WebView and does not need it. -->
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"

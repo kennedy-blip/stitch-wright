@@ -58,6 +58,7 @@ The app needs Chrome, Edge or Android System WebView 111, Firefox 115, Safari 16
 ## Data and privacy
 
 - Records stay in one IndexedDB database on the device. There is no account, telemetry, advertising or remote font.
+- On Android, the app runs inside Android System WebView, a separate app from Google. While any WebView app starts, WebView itself may load fonts from Google Play services. If Play services restarts in those first seconds, Android can close the app. Saved work is not affected; open the app again.
 - Clearing the site data deletes the work. Export a backup regularly.
 - If IndexedDB or Web Crypto is missing, the app runs in memory only and says RESTRICTED. Nothing is kept after the tab closes.
 - If WebGL2 is missing, the app draws a simpler background and says SIMULATOR ACTIVE. Every tool still works.

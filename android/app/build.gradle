@@ -1,0 +1,59 @@
+import groovy.json.JsonSlurper
+
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+def appVersion = new JsonSlurper().parse(file('../../package.json')).version
+def (major, minor, patch) = appVersion.tokenize('.').collect { it.toInteger() }
+def keystorePath = System.getenv('STITCHWRIGHT_KEYSTORE')
+
+android {
+    namespace 'com.stitchwright.app'
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId 'com.stitchwright.app'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode major * 10000 + minor * 100 + patch
+        versionName appVersion
+    }
+
+    // offline has no permissions at all. sync adds src/sync/AndroidManifest.xml, which asks for INTERNET only.
+    flavorDimensions 'network'
+    productFlavors {
+        offline { dimension 'network' }
+        sync { dimension 'network' }
+    }
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv('STITCHWRIGHT_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('STITCHWRIGHT_KEY_ALIAS')
+                keyPassword System.getenv('STITCHWRIGHT_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Without a private key the build is signed with this machine's debug key, so it can still be installed.
+            signingConfig keystorePath ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    implementation project(':capacitor-android')
+    implementation project(':capacitor-cordova-android-plugins')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+}
+
+apply from: 'capacitor.build.gradle'

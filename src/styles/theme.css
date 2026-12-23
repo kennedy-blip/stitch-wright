@@ -1,0 +1,96 @@
+.app {
+  --ink: #eef3f6;
+  --muted: #a9b7c0;
+  --base: #0b1014;
+  --surface: #131b21;
+  --panel: #182229;
+  --raised: #213039;
+  --line: #34464f;
+  --accent: #6fd3c4;
+  --accent-ink: #06201c;
+  --danger: #ff9d8f;
+  --warn: #f2c66d;
+  --good: #8fdc9c;
+  --glass: rgb(20 30 37 / 72%);
+  --edge-light: rgb(255 255 255 / 34%);
+  --edge-dark: rgb(255 255 255 / 6%);
+  --chart-cell: #f5f7f4;
+  --chart-grid: #b4bfc2;
+  --chart-glyph: #172026;
+  --chart-quiet: #93a1a5;
+  --chart-empty: #c6cecf;
+  --chart-error: #ffc9c1;
+  --yarn: #2f7f86;
+  --glow: #5b4a86;
+  color-scheme: dark;
+}
+
+.app[data-theme="frost"] {
+  --ink: #18242b;
+  --muted: #4b5d67;
+  --base: #dfe8ec;
+  --surface: #f3f7f8;
+  --panel: #ffffff;
+  --raised: #e6eef0;
+  --line: #b5c5cb;
+  --accent: #0b6a64;
+  --accent-ink: #ffffff;
+  --danger: #a3271a;
+  --warn: #7a4f00;
+  --good: #1d6b32;
+  --glass: rgb(248 252 253 / 74%);
+  --edge-light: rgb(255 255 255 / 95%);
+  --edge-dark: rgb(70 100 112 / 26%);
+  --chart-cell: #ffffff;
+  --chart-grid: #b9c5c9;
+  --chart-empty: #d3dbdd;
+  --yarn: #9dc3cb;
+  --glow: #c9b8e4;
+  color-scheme: light;
+}
+
+.app[data-theme="amber"] {
+  --ink: #ffd9cf;
+  --muted: #dc9c8c;
+  --base: #120504;
+  --surface: #1c0907;
+  --panel: #260d0a;
+  --raised: #36130e;
+  --line: #5a2018;
+  --accent: #ff5a3c;
+  --accent-ink: #210400;
+  --danger: #ffb3a4;
+  --warn: #ffb066;
+  --good: #f0a78c;
+  --glass: rgb(38 11 8 / 76%);
+  --edge-light: rgb(255 130 105 / 42%);
+  --edge-dark: rgb(255 130 105 / 9%);
+  --chart-cell: #2b100c;
+  --chart-grid: #6b2a1f;
+  --chart-glyph: #ffb9a8;
+  --chart-quiet: #9a4c3c;
+  --chart-empty: #150605;
+  --chart-error: #7a1f12;
+  --yarn: #8c2413;
+  --glow: #5a1408;
+}
+
+.app[data-theme="eco"] {
+  --ink: #eaf4e8;
+  --muted: #a9bfa8;
+  --base: #0c150f;
+  --surface: #142019;
+  --panel: #1a2a20;
+  --raised: #243a2c;
+  --line: #38543f;
+  --accent: #a6d86a;
+  --accent-ink: #14230a;
+  --danger: #ffab95;
+  --good: #a6d86a;
+  --glass: rgb(20 33 25 / 78%);
+  --chart-cell: #f3f6ea;
+  --chart-grid: #b5c3ac;
+  --chart-quiet: #8fa088;
+  --yarn: #3c6e4a;
+  --glow: #37502a;
+}

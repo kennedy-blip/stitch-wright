@@ -1,0 +1,26 @@
+.button,
+.app :is(input, select, textarea) {
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.rise {
+  opacity: var(--rise, 1);
+  translate: 0 calc((1 - var(--rise, 1)) * 10px);
+}
+
+.pushed {
+  transform: scale(calc(1 - 0.06 * var(--push)));
+  border-radius: calc(28px * var(--push));
+  filter: blur(calc(8px * var(--push)));
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

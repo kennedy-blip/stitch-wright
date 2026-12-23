@@ -258,7 +258,7 @@ const annotate = (level, title, text) => console.log(`::${level} title=${title}:
 
 try {
   await wholeApp();
-  for (let i = 0; i < 6; i += 1) for (const variant of ['offline', 'sync']) await starts(variant);
+  for (const variant of ['offline', 'sync']) await starts(variant);
 } catch (error) {
   failed.push(error.stack);
 }

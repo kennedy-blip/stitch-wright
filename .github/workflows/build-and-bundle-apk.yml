@@ -140,13 +140,6 @@ jobs:
 
   device:
     needs: apk
-    permissions:
-      contents: read
-      actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [new1, new2, old1, old2]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -162,8 +155,6 @@ jobs:
         with:
           name: device-test
           path: device-test
-          github-token: ${{ github.token }}
-          run-id: ${{ startsWith(matrix.shard, 'old') && '51384754901' || github.run_id }}
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

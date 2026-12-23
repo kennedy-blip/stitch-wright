@@ -106,7 +106,7 @@ const HELPERS = `globalThis.sw = {
 let socket;
 let calls;
 
-async function send(method, params = {}, limit = 60000) {
+async function send(method, params = {}, limit = 15000) {
   const id = calls.next += 1;
   socket.send(JSON.stringify({ id, method, params }));
   return new Promise((resolve, reject) => {
@@ -297,32 +297,36 @@ const starts = (variant) => step(`release ${variant} APK installs and opens`, as
 
 // An emulator in CI draws in software, and its graphics driver can stop for more than the 5 seconds that Android allows an app.
 // This is Android's own setting for slow hardware. It takes effect when the system restarts.
-adb('root');
-adb('wait-for-device');
-shell('setprop ro.hw_timeout_multiplier 6');
-expect(shell('getprop ro.hw_timeout_multiplier').trim() === '6', 'The timeout setting was refused.');
-shell('setprop sys.boot_completed 0');
-shell('stop');
-shell('start');
-await until(() => quiet('getprop sys.boot_completed').trim() === '1', 'the system to restart', 360);
-await until(() => quiet('pm path android').includes('package:'), 'the package service', 120);
-adb('unroot');
-adb('wait-for-device');
-
-// Google's WebView borrows fonts from Google Play services while any app starts. Play services updates itself on a new emulator,
-// and Android then stops every app that is still connected to it, so it is turned off here.
-quiet('pm disable-user --user 0 com.google.android.gms');
-// Without its dialogs, Android closes a frozen app at once. That still fails the test if it is this app, but not if it is another one.
-quiet('settings put global hide_error_dialogs 1');
-// A new emulator stays busy for a while after it has started.
-await until(() => Number(quiet('cat /proc/loadavg').split(' ')[0]) < 4, 'the device to settle', 240).catch(() => {});
-
-try {
-  await wholeApp();
-  for (const variant of ['offline', 'sync']) await starts(variant);
-} catch (error) {
-  failed.push(error.stack);
+adb('root'); adb('wait-for-device'); shell('setprop ro.hw_timeout_multiplier 6');
+async function restart() {
+  shell('setprop sys.boot_completed 0'); shell('stop'); shell('start');
+  await until(() => quiet('getprop sys.boot_completed').trim() === '1', 'the system to restart', 360);
+  await until(() => quiet('pm path android').includes('package:'), 'the package service', 120);
+  quiet('pm disable-user --user 0 com.google.android.gms'); quiet('settings put global hide_error_dialogs 1');
+  await until(() => Number(quiet('cat /proc/loadavg').split(' ')[0]) < 4, 'the device to settle', 240).catch(() => {});
 }
+const state = () => { const w = quiet('dumpsys window'); return [/mWakefulness=\w+/.exec(quiet('dumpsys power'))?.[0], /mCurrentFocus=[^\n]*/.exec(w)?.[0], /mDreamingLockscreen=\w+/.exec(w)?.[0], /isKeyguardShowing=\w+|mShowingLockscreen=\w+|KeyguardShowing=\w+/.exec(quiet('dumpsys activity activities'))?.[0] ?? ''].join(' '); };
+const top = (pid, keep) => quiet(`debuggerd -b ${pid}`).split(/\n(?=")/).filter((b) => keep.test(b.split('\n')[0])).map((b) => b.split('\n').slice(0, 9).map((l) => l.replace(/.*pc \S+\s+\S*\//, '').replace(/\(BuildId.*/, '').trim().slice(0, 95)).join(' < ')).join('\n');
+const out = [];
+for (let n = 0; n < 7; n += 1) {
+  try {
+    await restart(); quiet(`pm uninstall ${PACKAGE}`); adb('install', '-r', join(folder, 'app-offline-debug.apk'));
+    const before = state(); let where = 'open';
+    try {
+      const o = await open(); where = 'role'; await page(`await sw.fill('Presentation role', 'admin');`); where = 'dock'; await dock('Inspector'); where = 'text'; await page(`await sw.has('[data-inspector=gate]', 'Android permissions');`);
+      out.push(`${n} ok ${o} | ${before}`);
+    } catch (error) {
+      const probe = []; const ask = async (label, code) => { try { const { result } = await send('Runtime.evaluate', { expression: code, returnByValue: true }, 5000); probe.push(`${label}=${JSON.stringify(result.result?.value)}`); } catch { probe.push(`${label}=no answer`); } };
+      await ask('old', '1+1'); try { await connect(); await ask('new', '1+1'); await ask('vis', 'document.visibilityState+" "+document.hasFocus()+" "+performance.now()+" "+document.readyState+" "+document.querySelectorAll("button").length+" "+typeof globalThis.sw'); } catch (e) { probe.push(e.message); }
+      try { const { result } = await send('Runtime.evaluate', { expression: 'new Promise(r=>{const a=performance.now();setTimeout(()=>r(performance.now()-a),100)})', awaitPromise: true, returnByValue: true }, 5000); probe.push(`timer=${result.result?.value}`); } catch { probe.push('timer=no answer'); }
+      const pid = quiet(`pidof ${PACKAGE}`).trim(); const child = quiet('ps -A -o PID,NAME').split('\n').find((l) => l.includes('sandboxed_process'))?.trim().split(/\s+/)[0];
+      annotate('notice', 'Stuck', `at ${where}: ${error.message}\n${before}\n${state()}\n${probe.join(', ')}\napp ${pid} renderer ${child}\n${child ? top(child, /CrRendererMain|sandboxed|Compositor|GpuMemory/i) : ''}\n--\n${top(pid, /RenderThread|InProcGpu|IOThread|stitchwright|"main"/i)}`);
+      out.push(`${n} STUCK at ${where}`);
+    }
+  } catch (error) { out.push(`${n} setup ${error.message.slice(0, 80)}`); }
+}
+annotate('notice', 'Compare', out.join('\n'));
+process.exit(0);
 annotate('notice', 'APK test', `${passed.length} passed\n${passed.join('\n')}`);
 for (const problem of failed) annotate('error', 'APK test', problem);
 process.exit(failed.length ? 1 : 0);

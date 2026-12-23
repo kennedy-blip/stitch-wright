@@ -1,0 +1,213 @@
+name: Build and bundle APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Naming the shell also turns on pipefail.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reject TypeScript
+        run: node scripts/check-typescript.mjs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check the manifests
+        run: node scripts/check-manifest.mjs
+      - run: npm ci
+      - name: Test the Python engine
+        run: python -m unittest discover -s engine-py/tests
+      - name: Test the relay
+        run: python -m unittest discover -s relay-py/tests
+        env:
+          STITCHWRIGHT_RELAY_REPORT: ${{ github.workspace }}/relay-report.json
+      - name: Compare both engines with every fixture
+        run: npm run parity:python
+      - run: npm run test:unit
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-app
+          path: dist
+          if-no-files-found: error
+
+  source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reject TypeScript
+        run: node scripts/check-typescript.mjs
+      - name: Measure the source language shares
+        run: node scripts/audit-sources.mjs
+
+  apk:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reject TypeScript
+        run: node scripts/check-typescript.mjs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 8.11.1
+          cache-provider: basic
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-app
+          path: dist
+      - run: npx cap sync android
+      - name: Prepare the release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.STITCHWRIGHT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "STITCHWRIGHT_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "No release key is stored, so this build uses a debug key." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build both APKs
+        working-directory: android
+        env:
+          STITCHWRIGHT_KEYSTORE_PASSWORD: ${{ secrets.STITCHWRIGHT_KEYSTORE_PASSWORD }}
+          STITCHWRIGHT_KEY_ALIAS: ${{ secrets.STITCHWRIGHT_KEY_ALIAS }}
+          STITCHWRIGHT_KEY_PASSWORD: ${{ secrets.STITCHWRIGHT_KEY_PASSWORD }}
+        run: gradle --no-daemon assembleOfflineRelease assembleSyncRelease assembleOfflineDebug assembleSyncDebug
+      - name: Verify the APKs
+        run: |
+          mkdir -p artifacts
+          for variant in offline sync; do
+            cp "android/app/build/outputs/apk/$variant/release/app-$variant-release.apk" "artifacts/stitch-wright-$variant.apk"
+            result="$(scripts/verify-apk.sh "$variant" "artifacts/stitch-wright-$variant.apk")"
+            echo "$result" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=stitch-wright-$variant.apk::$result"
+          done
+      - run: node scripts/prepare-apk-hub.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stitch-wright-apks
+          path: |
+            artifacts
+            verification-report.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk-hub
+          path: hub
+          if-no-files-found: error
+      - name: Collect the APKs for the device test
+        run: |
+          mkdir -p device-test
+          cp artifacts/*.apk android/app/build/outputs/apk/*/debug/*.apk device-test/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: device-test
+          path: device-test
+          retention-days: 3
+          if-no-files-found: error
+
+  device:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reject TypeScript
+        run: node scripts/check-typescript.mjs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: device-test
+          path: device-test
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Use the APKs on Android 14
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: node e2e/android-apk.mjs device-test
+
+  # A push to main publishes the version in package.json once. Raise that version to publish again.
+  release:
+    needs: [test, source-audit, apk, device]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reject TypeScript
+        run: node scripts/check-typescript.mjs
+      - uses: actions/download-artifact@v8
+        with:
+          name: stitch-wright-apks
+          path: release
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(jq -r .version package.json)"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::notice title=Release::$tag is already published."
+            exit 0
+          fi
+          report=release/verification-report.json
+          {
+            echo "STITCH-WRIGHT for Android 6 and later, with Android System WebView 111 or later."
+            echo
+            echo "- \`stitch-wright-offline.apk\`: no permissions. Choose this one unless you use sync."
+            echo "- \`stitch-wright-sync.apk\`: asks for internet access, to reach your own relay."
+            echo
+            if jq -e 'any(.apks[]; .signing == "debug key")' "$report" > /dev/null; then
+              echo "These APKs are signed with a temporary debug key. A later release cannot install over them: export a backup, uninstall, then install the new version."
+              echo
+            fi
+            echo "SHA-256:"
+            echo
+            jq -r '.apks[] | "- " + .file + ": " + .sha256' "$report"
+          } > notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" --title "STITCH-WRIGHT ${tag#v}" --notes-file notes.md release/artifacts/*.apk release/artifacts/*.sha256 "$report"
+          echo "::notice title=Release::Published $tag"

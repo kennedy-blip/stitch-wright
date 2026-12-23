@@ -1,0 +1,6 @@
+{
+  "appId": "com.stitchwright.app",
+  "appName": "STITCH-WRIGHT",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}

@@ -1,0 +1,7 @@
+rootProject.name = 'stitch-wright'
+include ':app'
+include ':capacitor-cordova-android-plugins'
+project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
+
+// Written by "npx cap sync android" from node_modules.
+apply from: 'capacitor.settings.gradle'

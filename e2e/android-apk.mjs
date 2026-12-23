@@ -249,7 +249,7 @@ async function wholeApp() {
       await opened();
       await page(`await sw.wait(() => [...document.querySelectorAll('main input')].some((field) => field.value === '77'), 'the draft after ${what}');`);
     }
-    await page(`await sw.fill('Name', 'Kept Draft'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Kept Draft');`);
+    await page(`await sw.fill('Name', 'Kept Draft'); await sw.fill('Stitches per 10 cm', '20'); await sw.fill('Rows per 10 cm', '28'); await sw.click('Save'); await sw.has('[data-toast]', 'Saved Kept Draft');`);
   }, false);
   await step('a cancelled save leaves no file and no error', async () => {
     await drawer('Backup');

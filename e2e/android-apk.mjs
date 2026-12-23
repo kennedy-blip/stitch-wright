@@ -15,6 +15,7 @@ const expect = (ok, why) => { if (!ok) throw new Error(why); };
 
 const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 const shell = (command) => adb('shell', command);
+const annotate = (level, title, text) => console.log(`::${level} title=${title}::${text.replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
 const quiet = (command) => { try { return shell(command); } catch { return ''; } };
 
 async function until(find, what, tries = 60) {
@@ -116,8 +117,7 @@ async function page(code) {
   return result.result.value;
 }
 
-async function open() {
-  shell(`am start -W -n ${PACKAGE}/.MainActivity`);
+async function connect() {
   const pid = await until(() => quiet(`pidof ${PACKAGE}`).trim(), 'the app process');
   adb('forward', `tcp:${PORT}`, `localabstract:webview_devtools_remote_${pid}`);
   const target = await until(async () => {
@@ -132,9 +132,25 @@ async function open() {
   calls = Object.assign(new Map(), { next: 0 });
   socket.addEventListener('message', ({ data }) => { const answer = JSON.parse(data); calls.get(answer.id)?.(answer); });
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', () => reject(new Error('The WebView refused the connection.'))); });
-  const ready = () => page(`${HELPERS} await sw.wait(() => document.querySelector('nav button'), 'the dock'); await new Promise((resolve) => setTimeout(resolve, 2500)); return true;`);
-  // The first page can still be loading, which ends any code that already runs in it.
-  await until(() => ready().catch((error) => { if (/context/i.test(error.message)) return false; throw error; }), 'a loaded page', 5);
+}
+
+// WebView can replace the page just after it appears, and code that runs in the old page never answers. A page that is younger
+// than the connection proves that. An older page means the app itself was stuck, which is a failure.
+async function open() {
+  shell(`am start -W -n ${PACKAGE}/.MainActivity`);
+  await connect();
+  const connected = Date.now();
+  const ready = () => page(`${HELPERS} await sw.wait(() => document.querySelector('nav button'), 'the dock'); await new Promise((resolve) => setTimeout(resolve, 2500));`);
+  try {
+    await ready();
+  } catch (error) {
+    await connect();
+    const age = await page('return performance.now();');
+    const waited = Date.now() - connected;
+    expect(age < waited, `The app was stuck while it opened. ${error.message}`);
+    annotate('notice', 'Reconnected', `The page was replaced ${Math.round(waited - age)} ms after the test connected. ${error.message}`);
+    await ready();
+  }
 }
 
 const dock = (name) => page(`await sw.click('${name}', 'nav');`);
@@ -162,8 +178,8 @@ async function wholeApp() {
   quiet(`pm uninstall ${PACKAGE}`);
   quiet('rm -f /sdcard/Download/stitch-wright-*');
   adb('install', join(folder, 'app-offline-debug.apk'));
-  await open();
 
+  await step('first start', open);
   await step('native status', async () => {
     await page(`await sw.fill('Presentation role', 'admin');`);
     await dock('Inspector');
@@ -268,8 +284,6 @@ const starts = (variant) => step(`release ${variant} APK installs and opens`, as
   expect(inFront(), 'The app is not in front.');
   expect(!quiet('logcat -d -s AndroidRuntime:E').includes(PACKAGE), 'The app crashed.');
 });
-
-const annotate = (level, title, text) => console.log(`::${level} title=${title}::${text.replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
 
 // Google's WebView borrows fonts from Google Play services while any app starts. Play services updates itself on a new emulator,
 // and Android then stops every app that is still connected to it, so it is turned off here.

@@ -1,36 +1,35 @@
-// Temporary: finds the code that connects the app to the Google Play services font provider.
+// Temporary: finds which page content makes WebView use the Google Play services font provider.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 const P = 'com.stitchwright.app';
-const run = (c, a) => { try { return execFileSync(c, a, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return `ERR ${e.message.slice(0, 300)} ${e.stdout ?? ''}`; } };
+const run = (c, a, o = {}) => { try { return execFileSync(c, a, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], ...o }); } catch (e) { return `ERR ${e.message.slice(0, 300)} ${e.stdout ?? ''}`; } };
 const adb = (...a) => run('adb', a); const sh = (c) => adb('shell', c);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const note = (title, text) => console.log(`::notice title=${title}::${String(text).slice(0, 14000).replaceAll('%', '%25').replaceAll('\r', '').replaceAll('\n', '%0A')}`);
-const link = (p) => { const l = sh('dumpsys activity providers').split('\n').map((x) => x.trim()); const i = l.findIndex((x) => /ContentProviderRecord.*FontsProvider/.test(x)); const end = l.findIndex((x, k) => k > i && /ContentProviderRecord/.test(x)); return l.slice(i, end < 0 ? undefined : end).find((x) => x.startsWith('->') && x.includes(p)) ?? 'no link'; };
-try {
-  await sleep(30000);
-  adb('install', 'new/app-offline-debug.apk');
-  sh(`am start -W --start-profiler /data/local/tmp/start.trace --streaming -n ${P}/.MainActivity`); await sleep(25000);
-  const linked = link(P); sh(`am profile stop ${P}`); await sleep(8000);
-  const size0 = adb('pull', '/data/local/tmp/start.trace', 'start.trace').trim();
-  const data = readFileSync('start.trace');
-  const version = data.readUInt16LE(4); const from = data.readUInt16LE(6); const v = version & 0x0f; const size = v >= 3 ? data.readUInt16LE(16) : v === 2 ? 10 : 9;
-  note('trace', `${linked}\n${size0}\nversion ${version.toString(16)} from ${from} record ${size} bytes ${data.length}`);
-  const methods = new Map(); const threads = new Map(); const stacks = new Map(); const seen = new Set(); let records = 0;
-  for (let at = from; at + size <= data.length;) {
-    const thread = data.readUInt16LE(at);
-    if (thread === 0) {
-      const op = data[at + 2];
-      if (op === 1) { const n = data.readUInt16LE(at + 3); const [id, c, m] = data.toString('latin1', at + 5, at + 5 + n).split('\t'); methods.set(Number.parseInt(id, 16), `${c}.${m}`); at += 5 + n; continue; }
-      if (op === 2) { const n = data.readUInt16LE(at + 5); threads.set(data.readUInt16LE(at + 3), data.toString('latin1', at + 7, at + 7 + n)); at += 7 + n; continue; }
-      break;
-    }
-    records += 1; const raw = data.readUInt32LE(at + 2); const id = (raw & ~3) >>> 0; at += size;
-    const stack = stacks.get(thread) ?? stacks.set(thread, []).get(thread);
-    if ((raw & 3) === 0) { stack.push(id); if (/acquire(Unstable)?(ContentProviderClient|Provider)$/.test(methods.get(id) ?? '')) seen.add(`[${threads.get(thread)}] ${stack.slice(-34).map((i) => methods.get(i) ?? i).reverse().join('\n  < ')}`); } else stack.pop();
-  }
-  const own = [...seen].filter((x) => !/Settings\$/.test(x)); const font = own.filter((x) => /Font|gms/i.test(x));
-  note('callers', `records ${records} methods ${methods.size}: ${font.length} of ${own.length} of ${seen.size}\n${(font.length ? font : own).slice(0, 3).join('\n\n')}`);
-  note('font methods', [...new Set([...methods.values()].filter((m) => /FontsContract|FontLookup|FontRequest|FontProvider|EmojiCompat|gms/i.test(m)))].slice(0, 60).join('\n'));
-  note('roots', [...new Set(own.map((x) => x.split('\n  < ').filter((m) => !/^(\[|android\.(app|content)|java)/.test(m)).slice(0, 4).join(' < ')))].slice(0, 25).join('\n'));
-} catch (e) { note('failed', e.stack); }
+const link = (p) => { const l = sh('dumpsys activity providers').split('\n').map((x) => x.trim()); const i = l.findIndex((x) => /ContentProviderRecord.*FontsProvider/.test(x)); if (i < 0) return ''; const end = l.findIndex((x, k) => k > i && /ContentProviderRecord/.test(x)); return l.slice(i, end < 0 ? undefined : end).find((x) => x.startsWith('->') && x.includes(p)) ?? ''; };
+const tools = `${process.env.ANDROID_HOME}/build-tools`; const bin = `${tools}/${readdirSync(tools).sort().at(-1)}`;
+run('keytool', ['-genkeypair', '-keystore', 'k.jks', '-storepass', 'android', '-keypass', 'android', '-alias', 'a', '-keyalg', 'RSA', '-dname', 'CN=T', '-validity', '99']);
+mkdirSync('w', { recursive: true }); run('unzip', ['-q', '-o', 'new/app-offline-debug.apk', 'assets/public/*', '-d', 'w']);
+const pub = 'w/assets/public'; const real = readFileSync(`${pub}/index.html`, 'utf8'); const cssName = readdirSync(`${pub}/assets`).find((f) => f.endsWith('.css')); const css = readFileSync(`${pub}/assets/${cssName}`, 'utf8');
+const strip = css.replace(/font:([^;}]*?) system-ui[^;}]*/g, 'font:$1 sans-serif').replace(/ui-monospace[^;}]*/g, 'monospace').replace(/system-ui[^;}]*/g, 'sans-serif');
+const page = (body) => `<!doctype html><meta charset=utf-8>${body}`;
+const variants = {
+  plain: [page('<p>hello'), css], 'real app': [real, css], 'real app, generic fonts': [real, strip],
+  'system-ui': [page('<p style="font-family:system-ui">hello'), css], 'Segoe UI': [page('<p style="font-family:\'Segoe UI\',sans-serif">hello'), css], Roboto: [page('<p style="font-family:Roboto">hello'), css],
+  'mono stack': [page('<p style="font-family:ui-monospace,\'SF Mono\',Menlo,monospace">hello'), css], symbols: [page('<p>&#8593;&#8635;&#9776;&#10003;&#128512;'), css]
+};
+await sleep(45000); const rows = [`css fonts: ${(css.match(/font(-family)?:[^;}]*/g) ?? []).filter((x) => /[a-z]/i.test(x)).slice(0, 12).join(' ; ')}`];
+for (const [name, [html, style]] of Object.entries(variants)) {
+  writeFileSync(`${pub}/index.html`, html); writeFileSync(`${pub}/assets/${cssName}`, style);
+  rmSync('t.apk', { force: true }); copyFileSync('new/app-offline-debug.apk', 'u.apk');
+  const zip = run('zip', ['-q', '../u.apk', 'assets/public/index.html', `assets/public/assets/${cssName}`], { cwd: 'w' });
+  run(`${bin}/zipalign`, ['-f', '-p', '4', 'u.apk', 't.apk']); const sign = run(`${bin}/apksigner`, ['sign', '--ks', 'k.jks', '--ks-pass', 'pass:android', 't.apk']);
+  sh(`pm uninstall ${P}`); const inst = adb('install', 't.apk'); await sleep(2500);
+  sh('logcat -b events -c'); sh(`am start -W -n ${P}/.MainActivity`); const links = new Set();
+  for (let i = 0; i < 12; i += 1) { const l = link(P); if (l) links.add(l.replace(/.*\/u0a\d+ /, '')); await sleep(400); }
+  sh('am force-stop com.google.android.gms'); await sleep(3500);
+  const kill = /am_kill[^\n]*FontsProvider/.test(sh('logcat -b events -d'));
+  sh('uiautomator dump /data/local/tmp/u.xml'); const shown = [...sh('cat /data/local/tmp/u.xml').matchAll(/text="([^"]+)"/g)].map((m) => m[1]).slice(0, 3).join('|').slice(0, 60);
+  rows.push(`${name}: links [${[...links].join(', ')}] killed ${kill} shows [${shown}] ${/ERR/.test(zip + sign + inst) ? (zip + sign + inst).slice(0, 200) : ''}`);
+}
+note('variants', rows.join('\n'));

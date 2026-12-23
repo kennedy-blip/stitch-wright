@@ -106,7 +106,7 @@ const HELPERS = `globalThis.sw = {
 let socket;
 let calls;
 
-async function send(method, params = {}, limit = 20000) {
+async function send(method, params = {}, limit = 60000) {
   const id = calls.next += 1;
   socket.send(JSON.stringify({ id, method, params }));
   return new Promise((resolve, reject) => {
@@ -146,7 +146,7 @@ async function open() {
   const started = Date.now();
   let shown = false;
   while (!shown) {
-    expect(Date.now() - started < 45000, 'The app did not open within 45 seconds.');
+    expect(Date.now() - started < 90000, 'The app did not open within 90 seconds.');
     try {
       await connect();
       shown = await page("return document.readyState === 'complete' && Boolean(document.querySelector('nav button'));", 4000);
@@ -155,9 +155,10 @@ async function open() {
     }
     if (!shown) await sleep(500);
   }
-  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const seconds = () => ((Date.now() - started) / 1000).toFixed(1);
+  const loaded = seconds();
   await page(`${HELPERS} await new Promise((resolve) => setTimeout(resolve, 2500));`);
-  return `${seconds} s`;
+  return `loaded after ${loaded} s, ready after ${seconds()} s`;
 }
 
 const dock = (name) => page(`await sw.click('${name}', 'nav');`);

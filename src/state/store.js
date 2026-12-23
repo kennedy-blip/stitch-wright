@@ -139,7 +139,7 @@ export async function commit(kind, { quiet = false } = {}) {
   const { draft, save } = KINDS[kind];
   const current = get(draft);
   if (!current) return null;
-  const saved = await save(get(vault), current);
+  const saved = await save(get(vault), current, undefined, `draft:${kind}`);
   if (get(draft) === current) {
     draft.set(saved);
     mark(kind, false);

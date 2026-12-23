@@ -13,7 +13,7 @@ export const DATA_FILES = {
 };
 const EXPECTED = new Set(['manifest.json', ...Object.values(DATA_FILES)]);
 
-export const portableKey = (key) => !key.startsWith('queue:') && key !== 'sync:token' && key !== 'vault:meta';
+export const portableKey = (key) => !/^(queue|draft):/.test(key) && key !== 'sync:token' && key !== 'vault:meta';
 
 export function createEntryGuard() {
   const seen = new Set();

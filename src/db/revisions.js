@@ -24,7 +24,7 @@ async function addRevision(tx, store, record, label) {
   await enqueue(tx, 'revisions', 'put', revision);
 }
 
-export async function saveRecord(tx, store, draft, label) {
+export async function saveRecord(tx, store, draft, label, draftKey) {
   const existing = draft.id ? await tx.get(store, draft.id) : null;
   if (!existing && (await tx.count(store)) >= LIMITS[store]) {
     fail('STORE_LIMIT', `The vault already holds the limit of ${LIMITS[store]} ${store} records.`);
@@ -40,6 +40,7 @@ export async function saveRecord(tx, store, draft, label) {
   await tx.put(store, record);
   await addRevision(tx, store, record, label ?? `Saved rev ${record.rev}`);
   await enqueue(tx, store, 'put', record);
+  if (draftKey) await tx.delete('vaultState', draftKey);
   return record;
 }
 

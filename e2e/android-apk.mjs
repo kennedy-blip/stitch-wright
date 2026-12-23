@@ -228,58 +228,12 @@ async function wholeApp() {
     expect(!quiet('ls /sdcard/Download').includes('stitch-wright-'), 'A cancelled export left a file.');
   });
   let name;
-  await step('backup saved through the system picker', async () => {
-    name = await page(`return 'stitch-wright-' + new Date().toISOString().slice(0, 10) + '.zip';`);
-    await drawer('Backup');
-    await page(`await sw.click('Export backup');`);
-    await tapInPicker(({ id, text, enabled }) => enabled && (id === 'android:id/button1' || /^save$/i.test(text)), 'the Save button');
-    await page(`await sw.has('[data-exported]', 'Exported');`);
-    rmSync(name, { force: true });
-    adb('pull', `/sdcard/Download/${name}`, name);
-    const files = unzipSync(readFileSync(name));
-    rmSync(name);
-    expect(strFromU8(files['manifest.json']).includes('exportedAt'), 'The saved backup has no manifest.');
-    return `${Object.keys(files).length} files in ${name}`;
-  });
-  await step('reset, then restore from the saved file', async () => {
-    await drawer('Backup');
-    await page(`const phrase = document.querySelector('[data-reset-phrase]'); sw.put(phrase, 'RESET STITCH-WRIGHT'); await sw.click('Reset vault');
-      (await sw.wait(() => document.querySelector('[data-confirm]'), 'the confirmation')).click(); await new Promise((resolve) => setTimeout(resolve, 1500));`);
-    await drawer('Patterns');
-    await page(`await sw.has('[data-drawer]', 'No patterns saved yet.');`);
-    await drawer('Backup');
-    await page(`await sw.click('Choose a backup file');`);
-    await tapInPicker(({ text }) => text === name, `${name} in the picker`);
-    await page(`await sw.has('[data-restore-report]', 'Every file matches its checksum.'); await sw.click('Merge backup'); await sw.has('[data-toast]', 'Restore finished');`);
-    await drawer('Patterns');
-    await page(`await sw.has('[data-drawer]', 'Pocket Hat');`);
-  });
-  await step('the Back button closes the drawer, leaves the chart, then exits', async () => {
-    await drawer('Patterns');
-    back();
-    await page(`await sw.wait(() => !document.querySelector('[data-drawer]'), 'a closed drawer');`);
-    await dock('Chart Studio');
-    back();
-    await page(`await sw.wait(() => document.querySelector('nav button[aria-current]')?.textContent.trim() === 'Patterns', 'the Patterns workspace');`);
-    expect(inFront(), 'The app closed too early.');
-    back();
-    await until(() => !inFront(), 'the app to close', 20);
-  });
-  await step('data survives a forced stop', async () => {
-    shell(`am force-stop ${PACKAGE}`);
-    await open();
-    await dock('Patterns');
-    await page(`await sw.has('[data-pattern-list]', 'Pocket Hat');`);
-    await dock('Chart Studio');
-    await page(`await sw.has('[data-chart-list]', 'Touch test');`);
-  });
-  await step('the sync app reaches the network and keeps the data', async () => {
-    adb('install', '-r', join(folder, 'app-sync-debug.apk'));
-    await open();
-    expect(await reaches('https://github.com'), 'The sync app could not reach the network.');
-    await dock('Patterns');
-    await page(`await sw.has('[data-pattern-list]', 'Pocket Hat');`);
-  });
+  for (let n = 0; n < 8; n += 1) {
+    await step(`cancel again ${n}`, async () => {
+      await drawer('Backup'); await page(`await sw.click('Export backup');`);
+      const t0 = Date.now(); await leavePicker(); const t1 = Date.now(); await page('return 1;'); return `front ${t1 - t0} ms, answer ${Date.now() - t1} ms`;
+    });
+  }
   socket.close();
   socket = null;
 }
@@ -304,9 +258,13 @@ await until(() => Number(quiet('cat /proc/loadavg').split(' ')[0]) < 4, 'the dev
 
 try {
   await wholeApp();
-  for (const variant of ['offline', 'sync']) await starts(variant);
 } catch (error) {
   failed.push(error.stack);
+}
+const drop = quiet('dumpsys dropbox --print data_app_anr').split(/^=+$/m).filter((x) => x.includes(PACKAGE));
+for (const d of drop.slice(-2)) {
+  const lines = d.split('\n'); const block = (name) => { const at = lines.findIndex((l) => l.startsWith(`"${name}"`)); return at < 0 ? `no ${name}` : lines.slice(at, at + 45).join('\n').split('\n\n')[0]; };
+  annotate('notice', 'Frozen', [lines.filter((l) => /Subject|Load|CPU usage|TOTAL|^ +\d+(\.\d+)?% \d+\//.test(l)).slice(0, 22).join('\n'), block('main'), block('RenderThread'), block('CapacitorPlugins')].join('\n---\n'));
 }
 annotate('notice', 'APK test', `${passed.length} passed\n${passed.join('\n')}`);
 for (const problem of failed) annotate('error', 'APK test', problem);

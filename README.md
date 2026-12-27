@@ -27,7 +27,7 @@ npm run preview
 ## Use it
 
 1. **Gauge Lab**: count stitches and rows on a blocked swatch and save it.
-2. **Patterns**: start a pattern with that gauge, then add measurements and shaping lines.
+2. **Patterns**: start a pattern with that gauge, then add measurements and shaping lines. Duplicate it from the pattern list to try a variation.
 3. **Chart Studio**: paint the chart and fix any row that does not use the stitches on the needle.
 4. **Stash**: add yarn lots, then plan a pattern against them.
 5. **Menu, Backup**: export a backup. Clearing the browser's site data deletes your work.

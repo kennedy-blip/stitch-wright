@@ -1,5 +1,5 @@
 <script>
-  import { attempt, drawer, openRecord, pattern, patterns, removeRecord, startPattern, workspace } from '../state/store.js';
+  import { attempt, drawer, duplicatePattern, openRecord, pattern, patterns, removeRecord, startPattern, workspace } from '../state/store.js';
   import PatternEditor from './PatternEditor.svelte';
 
   let { listOnly = false } = $props();
@@ -11,6 +11,11 @@
     if (!(await attempt(() => openRecord('pattern', id)))) return;
     workspace.set('patterns');
     drawer.set(null);
+  }
+
+  async function duplicate(entry) {
+    const saved = await attempt(() => duplicatePattern(entry.id));
+    if (saved) await open(saved.id);
   }
 
   const measure = () => {
@@ -35,6 +40,7 @@
           {#if entry.kind === 'swatch'}
             <button type="button" class="button plain" onclick={() => fromSwatch(entry)}>Use gauge</button>
           {/if}
+          <button type="button" class="button plain" onclick={() => duplicate(entry)} aria-label={`Duplicate ${entry.name}`}>Duplicate</button>
           <button type="button" class="button plain" onclick={() => attempt(() => removeRecord('pattern', entry.id, entry.name))} aria-label={`Delete ${entry.name}`}>Delete</button>
         </span>
       </li>

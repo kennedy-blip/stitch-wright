@@ -2,7 +2,7 @@ import { derived, get, writable } from 'svelte/store';
 import { announce } from '../a11y/focus.js';
 import { deleteChart, getChart, listCharts, saveChart } from '../db/charts.js';
 import { openMemory, openVault } from '../db/open.js';
-import { blankPattern, deletePattern, getPattern, listPatterns, savePattern } from '../db/patterns.js';
+import { blankPattern, copyPattern, deletePattern, getPattern, listPatterns, savePattern } from '../db/patterns.js';
 import { listYarn } from '../db/yarn.js';
 import { EngineError } from '../engine/mathx.js';
 import { chartLedger, validateChart } from '../engine/ledger.js';
@@ -187,6 +187,15 @@ export async function startChart(record) {
   await refresh();
   get(sync)?.kick();
   workspace.set('chart');
+}
+
+export async function duplicatePattern(id) {
+  const saved = await copyPattern(get(vault), id);
+  if (!saved) return null;
+  await refresh();
+  get(sync)?.kick();
+  toast(`Duplicated ${saved.name}.`);
+  return saved;
 }
 
 export async function removeRecord(kind, id, name) {

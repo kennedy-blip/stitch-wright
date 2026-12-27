@@ -35,3 +35,21 @@ export const deletePattern = (vault, id) => vault.run(['patterns', 'charts', 're
   await removeRecord(tx, 'patterns', id);
   return linked.length;
 });
+
+const COPY_SUFFIX = ' (copy)';
+
+// "Fern Hat" becomes "Fern Hat (copy)", and a copy becomes "Fern Hat (copy 2)".
+const copyName = (name) => {
+  const match = /^(.*) \(copy(?: (\d+))?\)$/.exec(name);
+  const base = match ? match[1] : name;
+  const next = match ? (match[2] ? Number(match[2]) + 1 : 2) : 1;
+  const suffix = next === 1 ? COPY_SUFFIX : ` (copy ${next})`;
+  return `${base.slice(0, 120 - suffix.length).trimEnd()}${suffix}`;
+};
+
+export const copyPattern = (vault, id) => vault.run(['patterns', 'revisions', 'vaultState'], 'readwrite', async (tx) => {
+  const source = await tx.get('patterns', id);
+  if (!source) return null;
+  const { id: _id, ...rest } = source;
+  return saveRecord(tx, 'patterns', { ...rest, name: copyName(source.name) }, `Copied ${source.name}`);
+});

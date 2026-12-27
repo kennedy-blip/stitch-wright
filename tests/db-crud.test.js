@@ -2,7 +2,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { blankChart, getChart, listCharts, saveChart } from '../src/db/charts.js';
 import { openMemory, openVault } from '../src/db/open.js';
-import { blankPattern, deletePattern, getPattern, listPatterns, savePattern } from '../src/db/patterns.js';
+import { blankPattern, copyPattern, deletePattern, getPattern, listPatterns, savePattern } from '../src/db/patterns.js';
 import { listRevisions, pruneRevisions } from '../src/db/revisions.js';
 import { STORE_NAMES } from '../src/db/schema.js';
 import { blankYarn, drawMetres, listYarn, saveYarn } from '../src/db/yarn.js';
@@ -28,6 +28,24 @@ describe.each([
     expect(await getPattern(vault, first.id)).toEqual(second);
     expect((await listRevisions(vault, 'pattern', first.id)).map(({ snapshot }) => snapshot.startStitches).sort()).toEqual([100, 96]);
     expect(await pruneRevisions(vault, 1)).toBe(1);
+  });
+
+  test('duplicating a pattern keeps the original and copies its fields', async () => {
+    const source = await savePattern(vault, draft);
+    const copy = await copyPattern(vault, source.id);
+    expect(copy).toMatchObject({ name: 'Fern Hat (copy)', startStitches: 96, rev: 1 });
+    expect(copy.id).not.toBe(source.id);
+    expect(await getPattern(vault, source.id)).toMatchObject({ name: 'Fern Hat', rev: 1 });
+    expect((await listPatterns(vault)).map(({ name }) => name).sort()).toEqual(['Fern Hat', 'Fern Hat (copy)']);
+  });
+
+  test('a copy of a copy is numbered, and a long name is shortened', async () => {
+    const long = await savePattern(vault, { ...draft, name: 'X'.repeat(120) });
+    const first = await copyPattern(vault, long.id);
+    const second = await copyPattern(vault, first.id);
+    expect(first.name).toBe(`${'X'.repeat(113)} (copy)`);
+    expect(second.name).toBe(`${'X'.repeat(111)} (copy 2)`);
+    expect(first.name.length).toBeLessThanOrEqual(120);
   });
 
   test('deleting a pattern keeps its charts and unlinks them', async () => {

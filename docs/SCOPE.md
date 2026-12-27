@@ -12,6 +12,7 @@ What STITCH-WRIGHT does, what it does not do, and how far its numbers can be tru
 - Shows 2 to 9 graded sizes from one step. Graded sizes are shown, never stored.
 - Recalculates counts for a different gauge.
 - Tracks yarn lots and picks lots for a pattern, matching dye lots where possible.
+- Duplicates a pattern, with its measurements, shaping and notes, for trying a variation.
 - Exports instructions, SVG charts, chart JSON and full backups.
 
 ## What the numbers mean
